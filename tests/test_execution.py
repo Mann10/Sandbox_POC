@@ -1,0 +1,159 @@
+"""Unit tests for the execution engine. No network, no real sandbox."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from vercel.sandbox import DirectoryEntry, NetworkPolicy
+
+from sandbox_poc import execution
+from sandbox_poc.execution import (
+    ExecutionError,
+    ExecutionLimits,
+    ExecutionResult,
+    _check_inputs,
+    _collect_artifacts,
+    run_python,
+)
+
+
+class FakeFs:
+    def __init__(self, files: dict[str, bytes] | None = None) -> None:
+        self.files = dict(files or {})
+        self.dirs: set[str] = set()
+
+    async def mkdir(self, path: object, recursive: bool = True) -> None:
+        self.dirs.add(str(path))
+
+    async def write_text(self, path: object, text: str) -> None:
+        self.files[str(path)] = text.encode()
+
+    async def write_bytes(self, path: object, data: bytes) -> None:
+        self.files[str(path)] = data
+
+    async def read_bytes(self, path: object) -> bytes:
+        return self.files[str(path)]
+
+    async def listdir(self, path: object) -> list[DirectoryEntry]:
+        prefix = str(path).rstrip("/") + "/"
+        entries: dict[str, str] = {}
+        for file_path in self.files:
+            if file_path.startswith(prefix):
+                head, sep, _ = file_path[len(prefix) :].partition("/")
+                entries[head] = "directory" if sep else "file"
+        return [DirectoryEntry(path=name, kind=kind) for name, kind in sorted(entries.items())]
+
+
+class FakeSandbox:
+    def __init__(self, files: dict[str, bytes] | None = None, completed: object | None = None) -> None:
+        self.name = "exec-test"
+        self.fs = FakeFs(files)
+        self.completed = completed or SimpleNamespace(stdout=b"", stderr=b"", returncode=0)
+        self.destroyed: dict[str, object] = {}
+        self.command: tuple[str, list[str], dict[str, object]] | None = None
+
+    async def run_command(self, command: str, args: list[str], **kwargs: object) -> object:
+        self.command = (command, args, kwargs)
+        return self.completed
+
+    async def destroy(self, **kwargs: object) -> None:
+        self.destroyed = kwargs
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+@pytest.fixture
+def box(monkeypatch: pytest.MonkeyPatch) -> FakeSandbox:
+    fake = FakeSandbox(files={"/vercel/output/result.json": b'{"ok": true}'})
+
+    async def create(limits: ExecutionLimits, name: str) -> FakeSandbox:
+        return fake
+
+    monkeypatch.setattr(execution, "_create_sandbox", create)
+    return fake
+
+
+def test_input_names_must_be_flat() -> None:
+    with pytest.raises(ValueError):
+        _check_inputs("print(1)", {"../evil.csv": b"x"}, ExecutionLimits())
+
+
+def test_script_name_is_reserved() -> None:
+    with pytest.raises(ValueError):
+        _check_inputs("print(1)", {"script.py": b"x"}, ExecutionLimits())
+
+
+def test_input_budget_is_enforced() -> None:
+    limits = ExecutionLimits(max_input_bytes=5)
+    with pytest.raises(ExecutionError):
+        _check_inputs("print(1)", {}, limits)
+
+
+def test_collect_artifacts_recurses_and_respects_budget() -> None:
+    fake = FakeSandbox(
+        files={
+            "/vercel/output/a.txt": b"1234",
+            "/vercel/output/nested/b.txt": b"5678",
+        }
+    )
+    artifacts, notes = run(_collect_artifacts(fake, max_bytes=6))
+    assert artifacts == {"a.txt": b"1234"}
+    assert any("b.txt" in note for note in notes)
+
+
+def test_run_python_uploads_runs_and_cleans_up(box: FakeSandbox) -> None:
+    result = run(
+        run_python(
+            "print('hi')",
+            inputs={"data.csv": b"a,b\n1,2\n"},
+            name="exec-test",
+        )
+    )
+
+    assert isinstance(result, ExecutionResult)
+    assert result.ok
+    assert result.artifacts == {"result.json": b'{"ok": true}'}
+    assert box.fs.files["/vercel/work/script.py"] == b"print('hi')"
+    assert box.fs.files["/vercel/work/data.csv"] == b"a,b\n1,2\n"
+    assert box.command is not None
+    assert box.command[0] == "python3"
+    assert box.destroyed == {"delete_orphan_snapshots": True}
+
+
+def test_run_python_reports_timeout(box: FakeSandbox, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def never_finishes(_box: object, _limits: object) -> None:
+        return None
+
+    monkeypatch.setattr(execution, "_execute", never_finishes)
+    result = run(run_python("print('slow')", name="exec-test"))
+
+    assert result.timed_out
+    assert result.exit_code == 124
+    assert result.artifacts == {}
+    assert "timed out" in result.stderr
+    assert box.destroyed == {"delete_orphan_snapshots": True}
+
+
+def test_limits_deny_network_and_scale_memory() -> None:
+    limits = ExecutionLimits(vcpus=4)
+    assert limits.memory_mb == 8192
+    assert not limits.allow_network
+
+
+def test_create_sandbox_uses_deny_all_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def create(**kwargs: object) -> FakeSandbox:
+        captured.update(kwargs)
+        return FakeSandbox()
+
+    monkeypatch.setattr(execution.sandbox, "create_sandbox", create)
+    run(execution._create_sandbox(ExecutionLimits(vcpus=1), "exec-test"))
+
+    assert captured["network_policy"] == NetworkPolicy.deny_all()
+    assert captured["persistent"] is False
+    assert captured["resources"] == execution.SandboxResources(vcpus=1, memory=2048)

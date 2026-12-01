@@ -12,12 +12,15 @@ Everything here is local except the final API calls; no application code yet.
 | Auth scaffolding | ✅ `sandbox_poc.settings` loads `.env.local`, validates credentials |
 | SDK verification | ✅ `sandbox-poc-verify` (offline) / `--online` (live API call) |
 | Sandbox create + terminate test | ✅ `sandbox-poc-smoke` |
+| Python execution engine | ✅ `sandbox-poc-exec` — uploads, runs, captures streams, enforces limits, returns artifacts |
 
 ```
 sandbox_poc/settings.py   .env.local loading, OIDC vs access-token detection
 sandbox_poc/verify.py     installation + credential checks
 sandbox_poc/smoke.py      create → run commands → read/write files → destroy
-tests/test_settings.py    offline unit tests
+sandbox_poc/execution.py  execution engine + sandbox-poc-exec CLI
+examples/                 demo script and CSV for the engine
+tests/                    offline unit tests
 ```
 
 ## 1. One-time Vercel authentication (the only interactive part)
@@ -112,6 +115,52 @@ npx sandbox@latest list --all --name-prefix poc-
 ```
 
 An empty list (or only sandboxes you intentionally kept) means cleanup worked.
+
+## 5. Execute a Python script (stage 2: execution engine)
+
+```powershell
+uv run sandbox-poc-exec examples/demo.py --input examples/values.csv --out artifacts
+```
+
+```
+rows: 5
+mean: 14.000
+wrote /vercel/output/summary.json
+sandbox : exec-221298
+exit    : 0
+duration: 0.36s
+artifacts: 1 file(s) -> artifacts
+```
+
+The contract later stages build on:
+
+| Item | Value |
+| --- | --- |
+| working dir | `/vercel/work` |
+| script | uploaded as `script.py`, run with `python3 script.py` |
+| inputs | `--input FILE` → uploaded by basename into the work dir |
+| artifacts | files under `/vercel/output`, returned as bytes and written to `--out` |
+| network | denied by default; `--allow-network` opts in |
+| resources | `--vcpus` × 2048 MB, non-persistent, destroyed after every run |
+| timeouts | `--timeout` seconds enforced server-side (`kill_after`) plus a client backstop |
+
+Library use:
+
+```python
+from sandbox_poc.execution import ExecutionLimits, run_python
+
+result = await run_python(
+    "print('hi')",
+    inputs={"data.csv": b"a,b\n1,2\n"},
+    limits=ExecutionLimits(timeout_seconds=30),
+)
+if result.ok:
+    print(result.stdout, list(result.artifacts))
+```
+
+Failure behaviour: a failing script returns `exit_code != 0` with its stderr; a
+timeout sets `timed_out=True` and `exit_code=124` and skips artifacts;
+infrastructure problems (auth, transfer, API) raise `ExecutionError`.
 
 ## Tests and lint-ish checks
 

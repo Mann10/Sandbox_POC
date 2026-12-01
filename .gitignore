@@ -6,6 +6,7 @@ __pycache__/
 .ruff_cache/
 .coverage
 htmlcov/
+artifacts/
 
 # Vercel / secrets (never commit these)
 .env
@@ -22,3 +23,6 @@ Thumbs.db
 # Node (only present if you install the Vercel CLI locally)
 node_modules/
 package-lock.json
+
+.vercel
+.env*
