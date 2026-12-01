@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Vercel / secrets (never commit these)
+.env
+.env.*
+!.env.example
+.vercel/
+
+# Editors / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Node (only present if you install the Vercel CLI locally)
+node_modules/
+package-lock.json
