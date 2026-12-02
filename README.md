@@ -13,7 +13,7 @@ built up one stage at a time: foundation, execution engine, dataset ingestion.
 | SDK verification | ✅ `sandbox-poc-verify` (offline) / `--online` (live API call) |
 | Sandbox create + terminate test | ✅ `sandbox-poc-smoke` |
 | Python execution engine | ✅ `sandbox-poc-exec` — uploads, runs, captures streams, enforces limits, returns artifacts |
-| Dataset ingestion | ✅ `sandbox-poc-ingest` — validates, profiles, and verifies CSV transfer |
+| Dataset ingestion | ✅ `sandbox-poc-ingest` — validates, profiles, builds a data-free schema, verifies CSV transfer |
 
 ```
 sandbox_poc/settings.py   .env.local loading, OIDC vs access-token detection
@@ -208,6 +208,41 @@ rows are counted; statistics use the first 50,000.
 `--verify-transfer` uploads the dataset to a throwaway sandbox and compares size
 and sha256 there, proving the bytes survive the transfer unchanged.
 
+### Schema for the LLM (never the data)
+
+`dataset.schema()` is the only dataset description that should reach an LLM:
+
+```json
+{
+  "name": "sales.csv",
+  "rows": 6,
+  "columns": [
+    {"name": "region", "type": "string", "nullable": false, "distinct": 3},
+    {"name": "units", "type": "integer", "nullable": true, "distinct": 5}
+  ],
+  "delimiter": ",",
+  "encoding": "utf-8"
+}
+```
+
+No sample rows, no category values, no aggregates. `--schema-out` writes it, and
+`--include-stats` adds numeric min/max/mean/median/stdev only when the dataset is
+known to be non-sensitive.
+
+A user-supplied schema is authoritative and is validated against the real header:
+
+```json
+{"columns": [{"name": "units", "type": "integer", "nullable": true}]}
+```
+
+```powershell
+uv run sandbox-poc-ingest examples/sales.csv --schema my_schema.json --schema-out artifacts/schema.json
+```
+
+Types are `string`, `integer`, `number`, `boolean`, `date` (aliases `int`, `float`,
+`bool`, `text` accepted). Missing, unknown, or duplicate columns are rejected;
+type mismatches produce a warning, not a failure.
+
 Library use:
 
 ```python
@@ -215,8 +250,12 @@ from sandbox_poc.ingestion import ingest_csv
 from sandbox_poc.execution import run_python
 
 dataset = ingest_csv("sales.csv", raw_bytes)
+prompt_payload = dataset.schema()                     # safe to send to the LLM
 result = await run_python(script, inputs=dataset.as_inputs())
 ```
+
+Never send `dataset.profile.to_dict()` to an LLM — it contains sample rows and
+categorical values.
 
 ## Tests and lint-ish checks
 

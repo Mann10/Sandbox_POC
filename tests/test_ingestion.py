@@ -134,3 +134,92 @@ def test_verify_transfer_rejects_a_mismatch(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(ingestion, "run_python", fake_run)
     with pytest.raises(DatasetError):
         asyncio.run(verify_transfer(dataset))
+
+
+def test_schema_contains_no_data_values() -> None:
+    payload = ingest_csv("scores.csv", CSV).schema()
+    text = json.dumps(payload)
+
+    assert payload["columns"][0] == {
+        "name": "id",
+        "type": "integer",
+        "nullable": False,
+        "distinct": 4,
+    }
+    for value in ("alice", "bob", "dave", "12.5"):
+        assert value not in text
+    for field in ("sample", "top", "mean", "median", "min", "max"):
+        assert field not in text
+
+
+def test_schema_stats_are_opt_in() -> None:
+    dataset = ingest_csv("scores.csv", CSV)
+    assert "mean" not in json.dumps(dataset.schema())
+
+    payload = dataset.schema(include_stats=True)
+    assert payload["columns"][0]["mean"] == 2.5
+    assert "alice" not in json.dumps(payload)
+
+
+def test_declared_schema_is_authoritative() -> None:
+    schema = {
+        "columns": [
+            {"name": "id", "type": "string"},
+            {"name": "name", "type": "string"},
+            {"name": "score", "type": "number", "nullable": True},
+        ]
+    }
+    dataset = ingest_csv("scores.csv", CSV, schema=schema)
+    payload = dataset.schema()
+
+    assert payload["columns"][0]["type"] == "string"
+    assert payload["columns"][0]["nullable"] is True
+    assert any(
+        "declared string but data looks like integer" in note
+        for note in dataset.profile.warnings
+    )
+
+
+def test_declared_schema_normalises_type_aliases() -> None:
+    schema = {
+        "columns": [
+            {"name": "id", "type": "int"},
+            {"name": "name", "type": "text"},
+            {"name": "score", "type": "float"},
+        ]
+    }
+    payload = ingest_csv("scores.csv", CSV, schema=schema).schema()
+    assert [column["type"] for column in payload["columns"]] == [
+        "integer",
+        "string",
+        "number",
+    ]
+
+
+def test_declared_schema_must_cover_every_column() -> None:
+    with pytest.raises(DatasetError):
+        ingest_csv("scores.csv", CSV, schema={"columns": [{"name": "id", "type": "integer"}]})
+
+
+def test_declared_schema_rejects_unknown_columns() -> None:
+    schema = {
+        "columns": [
+            {"name": "id", "type": "integer"},
+            {"name": "name", "type": "string"},
+            {"name": "nope", "type": "string"},
+        ]
+    }
+    with pytest.raises(DatasetError):
+        ingest_csv("scores.csv", CSV, schema=schema)
+
+
+def test_declared_schema_rejects_unsupported_types() -> None:
+    schema = {
+        "columns": [
+            {"name": "id", "type": "integer"},
+            {"name": "name", "type": "varchar"},
+            {"name": "score", "type": "number"},
+        ]
+    }
+    with pytest.raises(DatasetError):
+        ingest_csv("scores.csv", CSV, schema=schema)

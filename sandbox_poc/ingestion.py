@@ -20,6 +20,7 @@ import re
 import statistics
 import sys
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Literal
@@ -75,14 +76,27 @@ class DatasetProfile:
 
 @dataclass(frozen=True)
 class Dataset:
-    """A validated CSV plus the exact bytes to upload."""
+    """A validated CSV, the exact bytes to upload, and its safe schema."""
 
     name: str
     data: bytes
     profile: DatasetProfile
+    declared_schema: tuple[dict[str, object], ...] | None = None
 
     def as_inputs(self) -> dict[str, bytes]:
         return {self.name: self.data}
+
+    def schema(self, *, include_stats: bool = False) -> dict[str, object]:
+        """The only dataset description that should ever reach an LLM.
+
+        Never contains sample rows or categorical values. Numeric stats are
+        opt-in because aggregates can still be sensitive.
+        """
+        return build_schema(
+            self.profile,
+            declared=list(self.declared_schema or []),
+            include_stats=include_stats,
+        )
 
 
 def safe_filename(filename: str) -> str:
@@ -194,6 +208,133 @@ def _profile_column(name: str, cells: list[str]) -> ColumnProfile:
     return profile
 
 
+_KIND_TO_TYPE = {
+    "integer": "integer",
+    "float": "number",
+    "boolean": "boolean",
+    "date": "date",
+    "text": "string",
+    "empty": "string",
+}
+
+_TYPE_ALIASES = {
+    "string": "string",
+    "str": "string",
+    "text": "string",
+    "integer": "integer",
+    "int": "integer",
+    "number": "number",
+    "float": "number",
+    "double": "number",
+    "boolean": "boolean",
+    "bool": "boolean",
+    "date": "date",
+    "datetime": "date",
+}
+
+
+def _normalize_type(value: object, column: str) -> str:
+    if not isinstance(value, str):
+        raise DatasetError(f"schema column {column!r} needs a string 'type'")
+    resolved = _TYPE_ALIASES.get(value.strip().lower())
+    if resolved is None:
+        raise DatasetError(f"schema column {column!r} has unsupported type {value!r}")
+    return resolved
+
+
+def _normalize_schema(
+    schema: Mapping[str, object], profile: DatasetProfile
+) -> list[dict[str, object]]:
+    """Validate a user-supplied schema against the real header."""
+    entries = schema.get("columns")
+    if not isinstance(entries, list) or not entries:
+        raise DatasetError("schema must contain a non-empty 'columns' list")
+
+    known = {column.name for column in profile.columns_profile}
+    normalized: list[dict[str, object]] = []
+    seen: set[str] = set()
+
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            raise DatasetError("each schema column must be an object")
+        name = entry.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise DatasetError("each schema column needs a non-empty 'name'")
+        name = name.strip()
+        if name in seen:
+            raise DatasetError(f"duplicate schema column: {name!r}")
+        if name not in known:
+            raise DatasetError(f"schema column {name!r} is not in the dataset")
+        seen.add(name)
+
+        nullable = entry.get("nullable", True)
+        if not isinstance(nullable, bool):
+            raise DatasetError(f"schema column {name!r}: 'nullable' must be true or false")
+
+        normalized.append(
+            {
+                "name": name,
+                "type": _normalize_type(entry.get("type"), name),
+                "nullable": nullable,
+            }
+        )
+
+    missing = sorted(known - seen)
+    if missing:
+        raise DatasetError(f"schema is missing columns: {', '.join(missing)}")
+    return normalized
+
+
+def _schema_warnings(
+    profile: DatasetProfile, declared: list[dict[str, object]]
+) -> list[str]:
+    inferred = {column.name: _KIND_TO_TYPE[column.kind] for column in profile.columns_profile}
+    warnings: list[str] = []
+    for entry in declared:
+        name = str(entry["name"])
+        declared_type = str(entry["type"])
+        if declared_type != inferred[name] and {declared_type, inferred[name]} != {"integer", "number"}:
+            warnings.append(f"{name}: declared {declared_type} but data looks like {inferred[name]}")
+    return warnings
+
+
+def build_schema(
+    profile: DatasetProfile,
+    *,
+    declared: list[dict[str, object]] | None = None,
+    include_stats: bool = False,
+) -> dict[str, object]:
+    """Project a profile down to a data-free schema for code generation."""
+    overrides = {str(entry["name"]): entry for entry in declared or []}
+    columns: list[dict[str, object]] = []
+
+    for column in profile.columns_profile:
+        override = overrides.get(column.name)
+        item: dict[str, object] = {
+            "name": column.name,
+            "type": override["type"] if override else _KIND_TO_TYPE[column.kind],
+            "nullable": override["nullable"] if override else column.nulls > 0,
+            "distinct": column.unique,
+        }
+        if include_stats and column.kind in ("integer", "float"):
+            item.update(
+                min=column.min,
+                max=column.max,
+                mean=column.mean,
+                median=column.median,
+                stdev=column.stdev,
+            )
+        columns.append(item)
+
+    return {
+        "name": profile.name,
+        "rows": profile.rows,
+        "columns": columns,
+        "delimiter": profile.delimiter,
+        "encoding": profile.encoding,
+    }
+
+
 def ingest_csv(
     filename: str,
     data: bytes,
@@ -201,6 +342,7 @@ def ingest_csv(
     max_bytes: int = MAX_BYTES,
     sample_rows: int = SAMPLE_ROWS,
     max_profile_rows: int = MAX_PROFILE_ROWS,
+    schema: Mapping[str, object] | None = None,
 ) -> Dataset:
     """Validate ``data`` as CSV and return it with a profile."""
     name = safe_filename(filename)
@@ -277,7 +419,18 @@ def ingest_csv(
         sample=tuple(samples),
         warnings=tuple(warnings),
     )
-    return Dataset(name=name, data=data, profile=profile)
+
+    declared = _normalize_schema(schema, profile) if schema is not None else None
+    if declared:
+        warnings.extend(_schema_warnings(profile, declared))
+        profile = replace(profile, warnings=tuple(warnings))
+
+    return Dataset(
+        name=name,
+        data=data,
+        profile=profile,
+        declared_schema=tuple(declared) if declared else None,
+    )
 
 
 _TRANSFER_SCRIPT = """\
@@ -359,11 +512,34 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-mb", type=float, default=MAX_BYTES / 1024 / 1024, help="size limit")
     parser.add_argument("--sample", type=int, default=SAMPLE_ROWS, help="sample rows to keep")
     parser.add_argument(
+        "--schema",
+        type=Path,
+        help="user-supplied schema JSON; authoritative for code generation",
+    )
+    parser.add_argument(
+        "--schema-out",
+        type=Path,
+        help="write the data-free schema (safe to send to an LLM)",
+    )
+    parser.add_argument(
+        "--include-stats",
+        action="store_true",
+        help="include numeric aggregates in --schema-out (opt-in)",
+    )
+    parser.add_argument(
         "--verify-transfer",
         action="store_true",
         help="upload to a throwaway sandbox and compare sha256",
     )
     args = parser.parse_args(argv)
+
+    declared = None
+    if args.schema:
+        try:
+            declared = json.loads(args.schema.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"cannot read schema: {exc}", file=sys.stderr)
+            return 2
 
     try:
         data = args.file.read_bytes()
@@ -377,6 +553,7 @@ def main(argv: list[str] | None = None) -> int:
             data,
             max_bytes=int(args.max_mb * 1024 * 1024),
             sample_rows=args.sample,
+            schema=declared,
         )
     except DatasetError as exc:
         print(f"invalid dataset: {exc}", file=sys.stderr)
@@ -389,6 +566,11 @@ def main(argv: list[str] | None = None) -> int:
             json.dumps(dataset.profile.to_dict(), indent=2) + "\n", encoding="utf-8"
         )
         print(f"\nprofile written to {args.json}")
+
+    if args.schema_out:
+        schema = dataset.schema(include_stats=args.include_stats)
+        args.schema_out.write_text(json.dumps(schema, indent=2) + "\n", encoding="utf-8")
+        print(f"\nsafe schema written to {args.schema_out}")
 
     if args.verify_transfer:
         try:
