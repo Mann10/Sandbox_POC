@@ -15,6 +15,7 @@ sandbox-poc-smoke = "sandbox_poc.smoke:main"
 sandbox-poc-exec = "sandbox_poc.execution:main"
 sandbox-poc-ingest = "sandbox_poc.ingestion:main"
 sandbox-poc-context = "sandbox_poc.context:main"
+sandbox-poc-snapshot = "sandbox_poc.snapshot:main"
 
 [dependency-groups]
 dev = [

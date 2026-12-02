@@ -32,6 +32,7 @@ SETUP_HINT = (
 
 AI_GATEWAY_BASE_URL = "https://ai-gateway.vercel.sh/v1"
 DEFAULT_AI_MODEL = "nvidia/nemotron-3.5-lightning-free"
+SNAPSHOT_ENV = "SANDBOX_SNAPSHOT_ID"
 AI_SETUP_HINT = (
     "Create an AI Gateway API key at "
     "https://vercel.com/dashboard/ai-gateway/api-keys and set "
@@ -52,6 +53,11 @@ def load_env() -> tuple[Path, ...]:
 def _env(name: str) -> str | None:
     value = os.environ.get(name, "").strip()
     return value or None
+
+
+def sandbox_snapshot_id() -> str | None:
+    """The prepared runtime snapshot, if one has been built."""
+    return _env(SNAPSHOT_ENV)
 
 
 @dataclass(frozen=True)

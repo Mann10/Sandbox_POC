@@ -21,9 +21,16 @@ from pathlib import Path, PurePosixPath
 from typing import Mapping
 
 from vercel import sandbox
-from vercel.sandbox import CompletedCommand, NetworkPolicy, Sandbox, SandboxError, SandboxResources
+from vercel.sandbox import (
+    CompletedCommand,
+    NetworkPolicy,
+    Sandbox,
+    SandboxError,
+    SandboxResources,
+    SnapshotSource,
+)
 
-from .settings import SETUP_HINT, load_env
+from .settings import SETUP_HINT, load_env, sandbox_snapshot_id
 
 WORK_DIR = PurePosixPath("/vercel/work")
 OUTPUT_DIR = PurePosixPath("/vercel/output")
@@ -160,14 +167,23 @@ async def run_python(
     inputs: Mapping[str, bytes] | None = None,
     limits: ExecutionLimits | None = None,
     name: str | None = None,
+    snapshot_id: str | None = None,
 ) -> ExecutionResult:
-    """Execute ``script`` in a throwaway sandbox and return its outcome."""
+    """Execute ``script`` in a throwaway sandbox and return its outcome.
+
+    When ``snapshot_id`` is omitted, ``SANDBOX_SNAPSHOT_ID`` is used if set.
+    That snapshot is where pandas and matplotlib live.
+    """
     limits = limits or ExecutionLimits()
     inputs = dict(inputs or {})
     _check_inputs(script, inputs, limits)
 
     load_env()
-    box = await _create_sandbox(limits, name or f"exec-{secrets.token_hex(3)}")
+    box = await _create_sandbox(
+        limits,
+        name or f"exec-{secrets.token_hex(3)}",
+        snapshot_id or sandbox_snapshot_id(),
+    )
 
     stdout = ""
     stderr = ""
@@ -218,11 +234,17 @@ async def run_python(
     )
 
 
-async def _create_sandbox(limits: ExecutionLimits, name: str) -> Sandbox:
+async def _create_sandbox(
+    limits: ExecutionLimits,
+    name: str,
+    snapshot_id: str | None = None,
+) -> Sandbox:
+    source = SnapshotSource(snapshot_id=snapshot_id) if snapshot_id else None
     try:
         return await sandbox.create_sandbox(
             name=name,
             persistent=False,
+            source=source,
             execution_time_limit=timedelta(seconds=limits.timeout_seconds + 30),
             resources=SandboxResources(vcpus=limits.vcpus, memory=limits.memory_mb),
             network_policy=NetworkPolicy.allow_all() if limits.allow_network else NetworkPolicy.deny_all(),
@@ -252,6 +274,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--vcpus", type=int, default=2, help="virtual CPUs (2048 MB RAM each)")
     parser.add_argument("--allow-network", action="store_true", help="allow outbound network access")
     parser.add_argument("--name", help="sandbox name (default: exec-<random>)")
+    parser.add_argument(
+        "--snapshot",
+        help="snapshot ID with pandas/matplotlib (default: SANDBOX_SNAPSHOT_ID)",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -279,7 +305,15 @@ def main(argv: list[str] | None = None) -> int:
             vcpus=args.vcpus,
             allow_network=args.allow_network,
         )
-        result = asyncio.run(run_python(script, inputs=inputs, limits=limits, name=args.name))
+        result = asyncio.run(
+            run_python(
+                script,
+                inputs=inputs,
+                limits=limits,
+                name=args.name,
+                snapshot_id=args.snapshot,
+            )
+        )
     except (ExecutionError, ValueError) as exc:
         print(f"execution failed: {exc}", file=sys.stderr)
         return 2

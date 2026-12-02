@@ -1,20 +1,20 @@
 # Sandbox analysis skill
 
 This skill tells the model how to write analysis code for this project. The
-runtime is intentionally small: a fresh Vercel Sandbox with Python 3.12, no
-third-party packages, and no network access.
+runtime is a prepared Vercel Sandbox snapshot with Python 3.14, pandas,
+matplotlib, and no network access.
 
 ## Runtime contract
 
 - The script is saved as `script.py` and run as `python3 script.py` with
   `/vercel/work` as the working directory.
 - The uploaded CSV is in `/vercel/work` under the filename in the schema
-  (`schema["name"]`). Read it with `csv.DictReader`; do not assume column order.
+  (`schema["name"]`). Load it with pandas; do not assume column order.
 - Write every deliverable under `/vercel/output` (create it if needed). Only
   files in that directory are returned.
-- Use the standard library only. `pandas`, `numpy`, `matplotlib`, `seaborn`,
-  `scipy`, and `openpyxl` are **not installed**, and `pip install` will fail
-  because the network is disabled.
+- pandas and matplotlib are already installed in the snapshot. Use them. Do not
+  run `pip install`; the network is disabled. seaborn, scipy, and openpyxl are
+  not installed.
 - Print a short human-readable summary to stdout. Put structured results in
   `/vercel/output/summary.json` and, when useful, a readable
   `/vercel/output/report.md`.
@@ -29,21 +29,22 @@ third-party packages, and no network access.
   unless the user explicitly asked for that output. Prefer aggregates.
 - Do not hardcode values from the data. Every number must be computed from the
   input file.
-- If the request needs a package that is not available, say so and implement a
-  standard-library version, or explain the limitation instead of pretending.
+- If the request needs a package that is not available, say so and use pandas,
+  matplotlib, or the standard library instead; do not pretend it is installed.
 
 ## Reading and typing
 
-- Open the CSV with `encoding=schema["encoding"]` (use `utf-8-sig` when the
-  schema says UTF-8) and `newline=""`.
+- Load the CSV with `pandas.read_csv(path, encoding=schema["encoding"])`. Use
+  `utf-8-sig` when the schema says UTF-8.
 - Treat empty or whitespace-only cells as missing. Count them; never silently
   drop rows.
 - Convert according to the schema type, not by guessing:
-  - `integer` -> `int(value)`
-  - `number` -> `float(value)`
-  - `boolean` -> accept `true/false`, `1/0`, `yes/no`, case-insensitively
-  - `date` -> `datetime.date.fromisoformat(value)`
-  - `string` -> keep the original text
+  - `integer` -> `pandas.to_numeric(series, errors="coerce").astype("Int64")`
+  - `number` -> `pandas.to_numeric(series, errors="coerce")`
+  - `boolean` -> map `true/false`, `1/0`, `yes/no` case-insensitively to
+    `True/False`, then use `astype("boolean")`
+  - `date` -> `pandas.to_datetime(series, errors="coerce")`
+  - `string` -> keep the original text, using `astype("string")`
 - A declared type may disagree with the data. Convert defensively and report
   unparseable values as a count, not as a crash.
 - Validate that the CSV header contains every schema column. If not, exit with a
@@ -51,22 +52,24 @@ third-party packages, and no network access.
 
 ## Analysis patterns
 
-- Use `statistics.fmean`, `median`, `stdev`, and `Counter` for aggregates.
-  Guard empty sequences before calling functions that require data.
+- Use pandas `groupby`, `agg`, `value_counts`, `describe`, and `dropna` for
+  aggregates. Guard empty frames before dividing or calling `.iloc[0]`.
 - Group by exact string values unless the request says to normalize case or
   trim whitespace. Sort groups for deterministic output.
 - For time series, sort by the date column before aggregating.
-- Keep full precision in JSON; round only in the human-readable report.
+- Keep full precision in JSON; round only in the human-readable report. Convert
+  pandas and numpy scalars to plain Python values before `json.dump`.
 - When a requested metric cannot be computed from the schema, ask one short
   clarifying question instead of inventing a column.
 
 ## Charts and reports
 
-- For a chart, write a self-contained SVG to `/vercel/output/chart.svg`. Do not
-  use matplotlib. Escape all text with `html.escape` and set explicit `width`,
-  `height`, and `viewBox` attributes.
+- Always call `matplotlib.use("Agg")` before importing `pyplot`.
+- Save charts with `fig.savefig("/vercel/output/chart.png", dpi=150,
+  bbox_inches="tight")` and close the figure. Use `.svg` instead of `.png` when
+  vector output is requested. Never call `plt.show()`.
 - A bar chart is a good default for totals by category; a line chart for an
-  ordered numeric series.
+  ordered numeric series. Label axes and use the schema column names.
 - Keep the report concise: title, row count, the metric requested, and any
   missing-data caveats. Do not paste the dataset into the report.
 

@@ -6,7 +6,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from vercel.sandbox import DirectoryEntry, NetworkPolicy
+from vercel.sandbox import DirectoryEntry, NetworkPolicy, SnapshotSource
 
 from sandbox_poc import execution
 from sandbox_poc.execution import (
@@ -66,11 +66,17 @@ def run(coro):
     return asyncio.run(coro)
 
 
+@pytest.fixture(autouse=True)
+def no_real_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(execution, "load_env", lambda: ())
+    monkeypatch.delenv("SANDBOX_SNAPSHOT_ID", raising=False)
+
+
 @pytest.fixture
 def box(monkeypatch: pytest.MonkeyPatch) -> FakeSandbox:
     fake = FakeSandbox(files={"/vercel/output/result.json": b'{"ok": true}'})
 
-    async def create(limits: ExecutionLimits, name: str) -> FakeSandbox:
+    async def create(limits: ExecutionLimits, name: str, snapshot_id: str | None) -> FakeSandbox:
         return fake
 
     monkeypatch.setattr(execution, "_create_sandbox", create)
@@ -157,3 +163,38 @@ def test_create_sandbox_uses_deny_all_by_default(monkeypatch: pytest.MonkeyPatch
     assert captured["network_policy"] == NetworkPolicy.deny_all()
     assert captured["persistent"] is False
     assert captured["resources"] == execution.SandboxResources(vcpus=1, memory=2048)
+    assert captured["source"] is None
+
+
+def test_create_sandbox_can_start_from_a_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def create(**kwargs: object) -> FakeSandbox:
+        captured.update(kwargs)
+        return FakeSandbox()
+
+    monkeypatch.setattr(execution.sandbox, "create_sandbox", create)
+    run(execution._create_sandbox(ExecutionLimits(vcpus=1), "exec-test", "snap_123"))
+
+    source = captured["source"]
+    assert isinstance(source, SnapshotSource)
+    assert source.snapshot_id == "snap_123"
+    assert captured["network_policy"] == NetworkPolicy.deny_all()
+
+
+def test_run_python_reads_the_snapshot_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, str | None] = {}
+
+    async def create(
+        limits: ExecutionLimits, name: str, snapshot_id: str | None
+    ) -> FakeSandbox:
+        captured["snapshot_id"] = snapshot_id
+        return FakeSandbox()
+
+    monkeypatch.setattr(execution, "_create_sandbox", create)
+    monkeypatch.setenv("SANDBOX_SNAPSHOT_ID", "snap_env")
+    run(run_python("print('hi')", name="exec-test"))
+
+    assert captured["snapshot_id"] == "snap_env"

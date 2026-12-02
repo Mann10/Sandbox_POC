@@ -8,9 +8,11 @@ from sandbox_poc.settings import (
     ACCESS_TOKEN_VARS,
     AI_GATEWAY_BASE_URL,
     DEFAULT_AI_MODEL,
+    SNAPSHOT_ENV,
     Credentials,
     detect_ai,
     detect_auth,
+    sandbox_snapshot_id,
 )
 
 
@@ -22,6 +24,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "AI_GATEWAY_API_KEY",
         "AI_MODEL",
         "AI_GATEWAY_BASE_URL",
+        SNAPSHOT_ENV,
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -93,3 +96,10 @@ def test_ai_can_fall_back_to_oidc(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = detect_ai()
     assert settings.auth == "oidc"
     assert settings.ok
+
+
+def test_snapshot_id_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert sandbox_snapshot_id() is None
+
+    monkeypatch.setenv(SNAPSHOT_ENV, " snap_123 ")
+    assert sandbox_snapshot_id() == "snap_123"

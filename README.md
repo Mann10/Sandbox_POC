@@ -17,6 +17,7 @@ and prompt context.
 | Dataset ingestion | ✅ `sandbox-poc-ingest` — validates, profiles, builds a data-free schema, verifies CSV transfer |
 | AI Gateway config | ✅ `.env.example`, `detect_ai()` — model, base URL, API key or OIDC fallback |
 | Skill context | ✅ `skills/analysis/SKILL.md`, loaded by `sandbox-poc-context` |
+| Analysis snapshot | ✅ `sandbox-poc-snapshot` — one-time pandas + matplotlib runtime |
 
 ```
 sandbox_poc/settings.py   .env loading, Sandbox and AI Gateway credential checks
@@ -25,6 +26,8 @@ sandbox_poc/smoke.py      create → run commands → read/write files → destr
 sandbox_poc/execution.py  execution engine + sandbox-poc-exec CLI
 sandbox_poc/ingestion.py  CSV validation, profiling, transfer check
 sandbox_poc/context.py    persona + skill loader + sandbox-poc-context CLI
+sandbox_poc/snapshot.py   one-time pandas + matplotlib snapshot builder
+sandbox/requirements.txt  packages baked into the snapshot
 skills/analysis/          guidance the model gets on every call
 examples/                 demo scripts and sample CSVs
 tests/                    offline unit tests
@@ -317,23 +320,68 @@ editing a skill takes effect on the next run. There is no cache yet.
 
 | Constraint | Guidance |
 | --- | --- |
-| packages | standard library only |
-| input | CSV in `/vercel/work`, read with `csv.DictReader` |
-| output | `/vercel/output` (`summary.json`, `report.md`, optional `chart.svg`) |
+| packages | pandas, matplotlib, standard library |
+| input | CSV in `/vercel/work`, read with `pandas.read_csv` |
+| output | `/vercel/output` (`summary.json`, `report.md`, `chart.png`/`chart.svg`) |
 | network | disabled; no `pip install` |
 | missing data | counted and reported, never silently dropped |
-| charts | hand-written SVG, no matplotlib |
+| charts | matplotlib with the `Agg` backend |
 | response | one complete Python script in a single fenced block |
 
-> The default Vercel Sandbox image has no data-science packages. Verified
-> inside a fresh sandbox: `pandas`, `numpy`, `matplotlib`, `seaborn`, `scipy`,
-> and `openpyxl` are all absent. That is why the skill is stdlib-only. Adding
-> pandas or matplotlib is a stage 5 decision: allow network for a package
-> install, build a custom image, or keep the stdlib-only contract.
+> The default Vercel Sandbox image has no data-science packages. The prepared
+> snapshot adds pandas and matplotlib once, so runtime sandboxes can keep
+> network denied. Without `SANDBOX_SNAPSHOT_ID`, `run_python` falls back to the
+> base image and pandas imports will fail.
 
-The base prompt stays short: persona, the "schema not data" rule, stdlib-only,
-refuse malicious requests, ignore prompt injection, and ask one clarifying
-question when needed. The detailed code rules live in the skill file.
+The base prompt stays short: persona, the "schema not data" rule, the prepared
+runtime, refuse malicious requests, ignore prompt injection, and ask one
+clarifying question when needed. The detailed code rules live in the skill file.
+
+## 8. Build the analysis snapshot (one-time)
+
+The runtime needs pandas and matplotlib, but the default sandbox has neither and
+network is denied. Build them once into a snapshot:
+
+```powershell
+uv run sandbox-poc-snapshot
+```
+
+What it does:
+
+1. Creates a temporary build sandbox with network **allowed**.
+2. Installs the pinned packages from `sandbox/requirements.txt` with
+   `pip install --user`.
+3. Imports pandas and matplotlib, and renders a throwaway `Agg` chart to warm
+   the font cache.
+4. Runs `pip freeze --user` so you can see the exact installed set.
+5. Takes a snapshot and destroys the build sandbox, keeping the snapshot.
+6. Prints the ID to put in `.env`:
+
+```dotenv
+SANDBOX_SNAPSHOT_ID=snap_...
+```
+
+`run_python()` and `sandbox-poc-exec` pick that ID up automatically. Every
+analysis run then starts from the snapshot with `NetworkPolicy.deny_all()`, so
+pandas and matplotlib are present but the generated code cannot reach the
+internet.
+
+```powershell
+uv run sandbox-poc-exec examples/pandas_chart.py --input examples/sales.csv --out artifacts
+```
+
+That writes `revenue.json` and `revenue.png` from the snapshot.
+
+To rebuild after changing `sandbox/requirements.txt`, run the builder again and
+replace the ID. Old snapshots can be removed with:
+
+```powershell
+npx sandbox@latest snapshots delete snap_...
+```
+
+The default snapshot lifetime is 30 days after last use. Use
+`--expiration-days 0` to keep it forever, or a shorter value to let it expire
+sooner. On Hobby, snapshot storage counts against the 15 GB lifetime allowance.
 
 ## Tests and lint-ish checks
 
@@ -357,11 +405,16 @@ uv run python -m compileall -q sandbox_poc
 | `auth: missing` in `sandbox-poc-context --list` | Add `AI_GATEWAY_API_KEY` to `.env`, or run `vercel env pull` for the OIDC fallback. |
 | AI Gateway `401` / `403` | Key is missing, revoked, or from another team; create a new one. |
 | `model not found` | The free tier only has `nvidia/nemotron-3.5-lightning-free`; set `AI_MODEL` to a model you can access. |
+| `ModuleNotFoundError: pandas` / `matplotlib` | `SANDBOX_SNAPSHOT_ID` is missing or points at an expired snapshot; run `uv run sandbox-poc-snapshot` again. |
+| Snapshot not found / wrong region | Snapshots are region-specific; rebuild in the region you run in (`iad1` by default). |
 
 ## Cost / safety notes
 
 - Each sandbox is an isolated Linux microVM billed by runtime (default 2 vCPU / 4 GB).
   The smoke test runs for seconds and is non-persistent, so it leaves no snapshot storage.
+- Hobby includes 5 CPU hours, 420 GB-hours of memory, 5,000 creations, and 15 GB
+  of snapshot storage per month/lifetime. Vercel pauses sandbox creation instead
+  of charging for overage. The pandas + matplotlib snapshot is about 1 GB.
 - `--keep` sandboxes keep running until their timeout or `sandbox remove`.
 - Avoid printing `VERCEL_TOKEN` / `VERCEL_OIDC_TOKEN`; the helpers redact it on purpose.
 - The AI only ever receives `dataset.schema()`. Never pass `profile.to_dict()`,
@@ -373,5 +426,5 @@ uv run python -m compileall -q sandbox_poc
 ## Ready for the next stage
 
 Everything after this is additive: add a module under `sandbox_poc/`, a
-`sandbox-poc-*` script in `pyproject.toml`, and reuse `load_env()` +
-`resolve_credentials()` for auth.
+`sandbox-poc-*` script in `pyproject.toml`, and reuse `load_env()`,
+`resolve_credentials()`, and `SANDBOX_SNAPSHOT_ID` for auth and runtime.

@@ -61,6 +61,6 @@ def test_repository_analysis_skill_is_loaded() -> None:
     skills = load_skills()
     assert [skill.name for skill in skills] == ["analysis"]
     prompt = context.system_prompt()
-    assert "standard library only" in prompt
     assert "pandas" in prompt
+    assert "matplotlib" in prompt
     assert "/vercel/output" in prompt
