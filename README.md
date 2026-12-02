@@ -417,9 +417,10 @@ receives rows, sample values, top values, or aggregates. The CSV goes straight
 to the sandbox. The sandbox runs with `NetworkPolicy.deny_all()`.
 
 Failure behaviour: the script runs exactly once. If code generation or the
-sandbox fails, the page says so and shows the reason. A reply without a fenced
-Python block is reported, not executed as code. Nothing is sent back to the
-model, and nothing is retried automatically.
+sandbox fails, the page says so and shows the reason. Only the code block is
+kept: backtick or tilde fences, language tags, doubled fences, and surrounding
+prose are stripped. A reply with no usable Python is reported, not executed.
+Nothing is sent back to the model, and nothing is retried automatically.
 
 The optional schema file uses the same shape as `sandbox-poc-ingest`:
 
@@ -461,7 +462,7 @@ uv run python -m compileall -q app.py sandbox_poc tests
 | `ModuleNotFoundError: pandas` / `matplotlib` | `SANDBOX_SNAPSHOT_ID` is missing or points at an expired snapshot; run `uv run sandbox-poc-snapshot` again. |
 | Snapshot not found / wrong region | Snapshots are region-specific; rebuild in the region you run in (`iad1` by default). |
 | `streamlit` not found | Run `uv sync`; Streamlit is a project dependency. |
-| UI: "did not return a fenced Python block" | The model replied with prose instead of code; ask a more specific question. |
+| UI: "did not return a usable Python script" | The model replied with prose or an unusable block; ask a more specific question. |
 | UI: "the script timed out" | The 60-second sandbox limit was hit; ask for a smaller analysis. |
 
 ## Cost / safety notes

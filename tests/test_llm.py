@@ -67,6 +67,59 @@ def test_extract_code_accepts_a_python3_fence() -> None:
     assert extract_code("```python3\nprint(3)\n```") == "print(3)\n"
 
 
+def test_extract_code_accepts_tilde_fences() -> None:
+    assert extract_code("~~~python\nprint(4)\n~~~") == "print(4)\n"
+
+
+def test_extract_code_accepts_a_longer_closing_fence() -> None:
+    assert extract_code("```python\nprint(5)\n````") == "print(5)\n"
+
+
+def test_extract_code_accepts_extra_info_after_the_language() -> None:
+    text = '```python title="analysis"\nprint(6)\n```'
+    assert extract_code(text) == "print(6)\n"
+
+
+def test_extract_code_handles_crlf_and_indentation() -> None:
+    text = "  ```python\r\n  import pandas as pd\r\n  print(7)\r\n  ```\r\n"
+    assert extract_code(text) == "import pandas as pd\nprint(7)\n"
+
+
+def test_extract_code_prefers_the_script_over_other_blocks() -> None:
+    text = (
+        "Example JSON:\n\n"
+        '```json\n{"a": 1}\n```\n\n'
+        "```python\nimport pandas as pd\nprint(8)\n```\n"
+    )
+    assert extract_code(text) == "import pandas as pd\nprint(8)\n"
+
+
+def test_extract_code_drops_empty_blocks() -> None:
+    assert extract_code("```\n```\n```python\nprint(9)\n```") == "print(9)\n"
+
+
+def test_extract_code_handles_an_unclosed_fence() -> None:
+    assert extract_code("```python\nprint(10)") == "print(10)\n"
+
+
+def test_extract_code_ignores_a_language_on_the_closing_fence() -> None:
+    text = "```python\nimport pandas as pd\nprint(12)\n```python"
+    assert extract_code(text) == "import pandas as pd\nprint(12)\n"
+
+
+def test_extract_code_strips_doubled_fences() -> None:
+    text = "````python\n```python\nprint(11)\n```\n````"
+    assert extract_code(text) == "print(11)\n"
+
+
+def test_extract_code_rejects_prose() -> None:
+    assert extract_code("I can't help with that.") == ""
+
+
+def test_extract_code_rejects_a_fenced_refusal() -> None:
+    assert extract_code("```\nI can't help with that.\n```") == ""
+
+
 def test_extract_code_returns_unfenced_text() -> None:
     assert extract_code("print(2)") == "print(2)\n"
 
@@ -121,8 +174,20 @@ def test_generate_code_rejects_an_empty_response(
         llm, "detect_ai", lambda: SimpleNamespace(model="test-model")
     )
 
-    with pytest.raises(LLMError, match="did not return a fenced Python block"):
+    with pytest.raises(LLMError, match="did not return a usable Python script"):
         generate_code("say hi", SCHEMA)
+
+
+def test_generate_code_extracts_code_from_a_doubled_fence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chunks = ["````python\n", "```python\n", "print('hi')\n", "```\n", "````"]
+    monkeypatch.setattr(llm, "_client", lambda: FakeClient(chunks, {}))
+    monkeypatch.setattr(
+        llm, "detect_ai", lambda: SimpleNamespace(model="test-model")
+    )
+
+    assert generate_code("say hi", SCHEMA) == "print('hi')\n"
 
 
 def test_generate_code_rejects_a_prose_response(
@@ -147,7 +212,7 @@ def test_generate_code_rejects_an_empty_fence(
         llm, "detect_ai", lambda: SimpleNamespace(model="test-model")
     )
 
-    with pytest.raises(LLMError, match="empty code block"):
+    with pytest.raises(LLMError, match="did not return a usable Python script"):
         generate_code("say hi", SCHEMA)
 
 
