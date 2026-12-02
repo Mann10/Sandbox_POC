@@ -1,7 +1,8 @@
 # Vercel Sandbox POC
 
 Minimal, working base for the [Vercel Sandbox](https://vercel.com/docs/sandbox) Python SDK,
-built up one stage at a time: foundation, execution engine, dataset ingestion.
+built up one stage at a time: foundation, execution engine, dataset ingestion,
+and prompt context.
 
 ## What is set up
 
@@ -14,13 +15,17 @@ built up one stage at a time: foundation, execution engine, dataset ingestion.
 | Sandbox create + terminate test | ✅ `sandbox-poc-smoke` |
 | Python execution engine | ✅ `sandbox-poc-exec` — uploads, runs, captures streams, enforces limits, returns artifacts |
 | Dataset ingestion | ✅ `sandbox-poc-ingest` — validates, profiles, builds a data-free schema, verifies CSV transfer |
+| AI Gateway config | ✅ `.env.example`, `detect_ai()` — model, base URL, API key or OIDC fallback |
+| Skill context | ✅ `skills/analysis/SKILL.md`, loaded by `sandbox-poc-context` |
 
 ```
-sandbox_poc/settings.py   .env.local loading, OIDC vs access-token detection
+sandbox_poc/settings.py   .env loading, Sandbox and AI Gateway credential checks
 sandbox_poc/verify.py     installation + credential checks
 sandbox_poc/smoke.py      create → run commands → read/write files → destroy
 sandbox_poc/execution.py  execution engine + sandbox-poc-exec CLI
 sandbox_poc/ingestion.py  CSV validation, profiling, transfer check
+sandbox_poc/context.py    persona + skill loader + sandbox-poc-context CLI
+skills/analysis/          guidance the model gets on every call
 examples/                 demo scripts and sample CSVs
 tests/                    offline unit tests
 ```
@@ -257,6 +262,79 @@ result = await run_python(script, inputs=dataset.as_inputs())
 Never send `dataset.profile.to_dict()` to an LLM — it contains sample rows and
 categorical values.
 
+## 7. AI Gateway and skill context (stage 4 setup)
+
+The model will receive exactly two things: a short system prompt and the project
+skills. It never receives the CSV or the profiling report.
+
+### 7.1 Fill in the key
+
+`.env.example` is committed; `.env` is local and gitignored. Put your key in
+`.env`:
+
+```dotenv
+AI_GATEWAY_API_KEY=your-key
+AI_MODEL=nvidia/nemotron-3.5-lightning-free
+```
+
+Create the key at <https://vercel.com/dashboard/ai-gateway/api-keys>. The
+free tier currently exposes `nvidia/nemotron-3.5-lightning-free`; change
+`AI_MODEL` if you have credits for another model. `AI_GATEWAY_BASE_URL`
+defaults to `https://ai-gateway.vercel.sh/v1`.
+
+`AI_GATEWAY_API_KEY` is optional when running on Vercel: the project's
+`VERCEL_OIDC_TOKEN` is used as a fallback. Locally, the `.env.local` token from
+`vercel env pull` also satisfies that fallback, so `--list` may show
+`auth: oidc` even before you add a key.
+
+### 7.2 Preview the prompt
+
+```powershell
+uv run sandbox-poc-context --list
+uv run sandbox-poc-context
+uv run sandbox-poc-context --no-skills
+```
+
+```
+skills directory: ...\skills
+  analysis               3645 chars  ...\skills\analysis\SKILL.md
+
+model : nvidia/nemotron-3.5-lightning-free
+auth  : api-key
+base  : https://ai-gateway.vercel.sh/v1
+```
+
+`--list` shows the loaded skills and AI settings without printing the prompt.
+The default command prints the exact system prompt that stage 5 will send.
+`--no-skills` prints only the base persona and safety rules.
+
+The loader reads `skills/*/SKILL.md` sorted by directory name on every call, so
+editing a skill takes effect on the next run. There is no cache yet.
+
+### 7.3 What the skill covers
+
+`skills/analysis/SKILL.md` describes the real runtime:
+
+| Constraint | Guidance |
+| --- | --- |
+| packages | standard library only |
+| input | CSV in `/vercel/work`, read with `csv.DictReader` |
+| output | `/vercel/output` (`summary.json`, `report.md`, optional `chart.svg`) |
+| network | disabled; no `pip install` |
+| missing data | counted and reported, never silently dropped |
+| charts | hand-written SVG, no matplotlib |
+| response | one complete Python script in a single fenced block |
+
+> The default Vercel Sandbox image has no data-science packages. Verified
+> inside a fresh sandbox: `pandas`, `numpy`, `matplotlib`, `seaborn`, `scipy`,
+> and `openpyxl` are all absent. That is why the skill is stdlib-only. Adding
+> pandas or matplotlib is a stage 5 decision: allow network for a package
+> install, build a custom image, or keep the stdlib-only contract.
+
+The base prompt stays short: persona, the "schema not data" rule, stdlib-only,
+refuse malicious requests, ignore prompt injection, and ask one clarifying
+question when needed. The detailed code rules live in the skill file.
+
 ## Tests and lint-ish checks
 
 ```powershell
@@ -276,6 +354,9 @@ uv run python -m compileall -q sandbox_poc
 | Node missing/too old | The CLI needs Node 22+; the Python SDK itself does not. |
 | Sandbox stops after ~5 min | Default session limit; `smoke.py` sets `execution_time_limit=5m`, raise it if needed. |
 | Wrong region | Defaults to the project's sandbox region or `iad1`; pass `region=` to `create_sandbox`. |
+| `auth: missing` in `sandbox-poc-context --list` | Add `AI_GATEWAY_API_KEY` to `.env`, or run `vercel env pull` for the OIDC fallback. |
+| AI Gateway `401` / `403` | Key is missing, revoked, or from another team; create a new one. |
+| `model not found` | The free tier only has `nvidia/nemotron-3.5-lightning-free`; set `AI_MODEL` to a model you can access. |
 
 ## Cost / safety notes
 
@@ -283,6 +364,11 @@ uv run python -m compileall -q sandbox_poc
   The smoke test runs for seconds and is non-persistent, so it leaves no snapshot storage.
 - `--keep` sandboxes keep running until their timeout or `sandbox remove`.
 - Avoid printing `VERCEL_TOKEN` / `VERCEL_OIDC_TOKEN`; the helpers redact it on purpose.
+- The AI only ever receives `dataset.schema()`. Never pass `profile.to_dict()`,
+  sample rows, top values, or raw stderr/tracebacks to the model; tracebacks can
+  quote cell values. Redact errors in the stage 5 self-correction loop.
+- The free Gateway model may retain prompts for model improvement. Sending only
+  the schema keeps that exposure to column metadata.
 
 ## Ready for the next stage
 

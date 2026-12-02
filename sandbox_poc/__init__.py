@@ -6,6 +6,7 @@ Modules:
     smoke:     creates a sandbox, runs commands, then destroys it.
     execution: runs Python in a throwaway sandbox and returns a typed result.
     ingestion: validates CSVs, profiles them, and builds a data-free schema.
+    context:   loads project skills and builds the short system prompt.
 """
 
 __all__ = ["settings"]

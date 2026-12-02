@@ -14,6 +14,7 @@ sandbox-poc-verify = "sandbox_poc.verify:main"
 sandbox-poc-smoke = "sandbox_poc.smoke:main"
 sandbox-poc-exec = "sandbox_poc.execution:main"
 sandbox-poc-ingest = "sandbox_poc.ingestion:main"
+sandbox-poc-context = "sandbox_poc.context:main"
 
 [dependency-groups]
 dev = [

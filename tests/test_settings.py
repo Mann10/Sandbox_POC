@@ -4,12 +4,25 @@ from __future__ import annotations
 
 import pytest
 
-from sandbox_poc.settings import ACCESS_TOKEN_VARS, Credentials, detect_auth
+from sandbox_poc.settings import (
+    ACCESS_TOKEN_VARS,
+    AI_GATEWAY_BASE_URL,
+    DEFAULT_AI_MODEL,
+    Credentials,
+    detect_ai,
+    detect_auth,
+)
 
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("VERCEL_OIDC_TOKEN", *ACCESS_TOKEN_VARS):
+    for name in (
+        "VERCEL_OIDC_TOKEN",
+        *ACCESS_TOKEN_VARS,
+        "AI_GATEWAY_API_KEY",
+        "AI_MODEL",
+        "AI_GATEWAY_BASE_URL",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -52,3 +65,31 @@ def test_credentials_repr_hides_the_token() -> None:
     text = repr(Credentials(token="super-secret", team_id="team_1", project_id="prj_1"))
     assert "super-secret" not in text
     assert "redacted" in text
+
+
+def test_ai_defaults_to_the_free_model() -> None:
+    settings = detect_ai()
+    assert settings.model == DEFAULT_AI_MODEL
+    assert settings.base_url == AI_GATEWAY_BASE_URL
+    assert settings.auth == "missing"
+    assert not settings.ok
+
+
+def test_ai_reads_an_api_key_and_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_GATEWAY_API_KEY", "gw-secret")
+    monkeypatch.setenv("AI_MODEL", "openai/gpt-5-mini")
+    monkeypatch.setenv("AI_GATEWAY_BASE_URL", "https://example.test/v1/")
+
+    settings = detect_ai()
+    assert settings.auth == "api-key"
+    assert settings.ok
+    assert settings.model == "openai/gpt-5-mini"
+    assert settings.base_url == "https://example.test/v1"
+    assert "gw-secret" not in repr(settings)
+
+
+def test_ai_can_fall_back_to_oidc(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VERCEL_OIDC_TOKEN", "header.payload.signature")
+    settings = detect_ai()
+    assert settings.auth == "oidc"
+    assert settings.ok

@@ -30,6 +30,14 @@ SETUP_HINT = (
     "after about 12 hours; re-run it when auth starts failing."
 )
 
+AI_GATEWAY_BASE_URL = "https://ai-gateway.vercel.sh/v1"
+DEFAULT_AI_MODEL = "nvidia/nemotron-3.5-lightning-free"
+AI_SETUP_HINT = (
+    "Create an AI Gateway API key at "
+    "https://vercel.com/dashboard/ai-gateway/api-keys and set "
+    "AI_GATEWAY_API_KEY in .env."
+)
+
 
 def load_env() -> tuple[Path, ...]:
     """Load .env.local, then .env, without overriding existing env vars."""
@@ -79,6 +87,48 @@ def detect_auth() -> AuthStatus:
             team_id=_env("VERCEL_TEAM_ID"),
         )
     return AuthStatus(mode="missing", missing=missing)
+
+
+AIAuthMode = Literal["api-key", "oidc", "missing"]
+
+
+@dataclass(frozen=True)
+class AISettings:
+    """The AI Gateway configuration the next stage will use."""
+
+    model: str
+    base_url: str
+    auth: AIAuthMode
+    api_key: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.auth != "missing"
+
+    def __repr__(self) -> str:
+        # Keep the key out of logs and tracebacks.
+        return (
+            f"AISettings(model={self.model!r}, base_url={self.base_url!r}, "
+            f"auth={self.auth!r})"
+        )
+
+
+def detect_ai() -> AISettings:
+    """Read AI Gateway settings from the environment (no network)."""
+    api_key = _env("AI_GATEWAY_API_KEY")
+    if api_key:
+        auth: AIAuthMode = "api-key"
+    elif _env("VERCEL_OIDC_TOKEN"):
+        auth = "oidc"
+    else:
+        auth = "missing"
+
+    return AISettings(
+        model=_env("AI_MODEL") or DEFAULT_AI_MODEL,
+        base_url=(_env("AI_GATEWAY_BASE_URL") or AI_GATEWAY_BASE_URL).rstrip("/"),
+        auth=auth,
+        api_key=api_key,
+    )
 
 
 @dataclass(frozen=True)
