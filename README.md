@@ -1,7 +1,7 @@
-# Vercel Sandbox POC — Stage 1: foundation
+# Vercel Sandbox POC
 
-Minimal, working base for the [Vercel Sandbox](https://vercel.com/docs/sandbox) Python SDK.
-Everything here is local except the final API calls; no application code yet.
+Minimal, working base for the [Vercel Sandbox](https://vercel.com/docs/sandbox) Python SDK,
+built up one stage at a time: foundation, execution engine, dataset ingestion.
 
 ## What is set up
 
@@ -13,13 +13,15 @@ Everything here is local except the final API calls; no application code yet.
 | SDK verification | ✅ `sandbox-poc-verify` (offline) / `--online` (live API call) |
 | Sandbox create + terminate test | ✅ `sandbox-poc-smoke` |
 | Python execution engine | ✅ `sandbox-poc-exec` — uploads, runs, captures streams, enforces limits, returns artifacts |
+| Dataset ingestion | ✅ `sandbox-poc-ingest` — validates, profiles, and verifies CSV transfer |
 
 ```
 sandbox_poc/settings.py   .env.local loading, OIDC vs access-token detection
 sandbox_poc/verify.py     installation + credential checks
 sandbox_poc/smoke.py      create → run commands → read/write files → destroy
 sandbox_poc/execution.py  execution engine + sandbox-poc-exec CLI
-examples/                 demo script and CSV for the engine
+sandbox_poc/ingestion.py  CSV validation, profiling, transfer check
+examples/                 demo scripts and sample CSVs
 tests/                    offline unit tests
 ```
 
@@ -161,6 +163,60 @@ if result.ok:
 Failure behaviour: a failing script returns `exit_code != 0` with its stderr; a
 timeout sets `timed_out=True` and `exit_code=124` and skips artifacts;
 infrastructure problems (auth, transfer, API) raise `ExecutionError`.
+
+## 6. Ingest a CSV (stage 3: dataset ingestion)
+
+```powershell
+uv run sandbox-poc-ingest examples/sales.csv --json artifacts/profile.json
+uv run sandbox-poc-ingest examples/sales.csv --verify-transfer
+```
+
+```
+dataset : sales.csv
+size    : 181 bytes
+sha256  : 01c7be04...
+format  : utf-8, delimiter ',', 6 rows x 5 columns
+columns :
+  region              text      nulls=0     unique=3  top=EMEA(3), APAC(2), AMER(1)
+  units               integer   nulls=1     unique=5  min=2 max=10 mean=5.600 median=5.000
+  revenue             float     nulls=1     unique=5  min=41.99 max=120.5 mean=85.366 median=84.350
+  reviewed            boolean   nulls=1     unique=2
+sample  :
+  region=EMEA, product=Widget, units=10, revenue=120.50, reviewed=true
+notes   :
+  - units: 1 missing value(s)
+```
+
+Validation rules (all enforced before anything reaches a sandbox):
+
+| Rule | Default |
+| --- | --- |
+| size | 10 MB (`--max-mb`) |
+| extension | must end in `.csv` |
+| filename | flattened to a basename, unsafe characters replaced |
+| encoding | UTF-8 (BOM stripped) or Windows-1252 fallback |
+| delimiter | auto-detected among `, ; tab |` |
+| header | required, non-empty names, no duplicates |
+| rows | every row must match the header width |
+| binary | NUL bytes rejected |
+
+Profiling: per-column type (`integer`, `float`, `boolean`, `date`, `text`, `empty`),
+null count, distinct count (capped at 5,000), numeric min/max/mean/median/stdev,
+top values for text, plus the first 5 rows and a sha256 of the exact bytes. All
+rows are counted; statistics use the first 50,000.
+
+`--verify-transfer` uploads the dataset to a throwaway sandbox and compares size
+and sha256 there, proving the bytes survive the transfer unchanged.
+
+Library use:
+
+```python
+from sandbox_poc.ingestion import ingest_csv
+from sandbox_poc.execution import run_python
+
+dataset = ingest_csv("sales.csv", raw_bytes)
+result = await run_python(script, inputs=dataset.as_inputs())
+```
 
 ## Tests and lint-ish checks
 

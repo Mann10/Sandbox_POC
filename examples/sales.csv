@@ -1,0 +1,7 @@
+region,product,units,revenue,reviewed
+EMEA,Widget,10,120.50,true
+APAC,Gadget,4,80.00,false
+EMEA,Widget,7,84.35,true
+AMER,Widget,,,false
+APAC,Gizmo,2,41.99,true
+EMEA,Gadget,5,99.99,
