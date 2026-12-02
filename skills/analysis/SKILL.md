@@ -8,8 +8,10 @@ matplotlib, and no network access.
 
 - The script is saved as `script.py` and run as `python3 script.py` with
   `/vercel/work` as the working directory.
-- The uploaded CSV is in `/vercel/work` under the filename in the schema
-  (`schema["name"]`). Load it with pandas; do not assume column order.
+- The uploaded CSV is in `/vercel/work` under the filename shown in the
+  schema's `name` field. Use that filename as a literal, for example
+  `pandas.read_csv("sales.csv")`. The schema is prompt context, not a Python
+  variable at runtime.
 - Write every deliverable under `/vercel/output` (create it if needed). Only
   files in that directory are returned.
 - pandas and matplotlib are already installed in the snapshot. Use them. Do not
@@ -34,8 +36,10 @@ matplotlib, and no network access.
 
 ## Reading and typing
 
-- Load the CSV with `pandas.read_csv(path, encoding=schema["encoding"])`. Use
-  `utf-8-sig` when the schema says UTF-8.
+- Load the CSV with `pandas.read_csv("the-name-from-schema.csv")`. Use
+  `encoding="utf-8-sig"` when the schema says UTF-8, and `encoding="cp1252"`
+  when it says windows-1252. If the schema's `delimiter` is not `,`, pass
+  `sep="<delimiter>"`.
 - Treat empty or whitespace-only cells as missing. Count them; never silently
   drop rows.
 - Convert according to the schema type, not by guessing:

@@ -130,6 +130,23 @@ def test_run_python_uploads_runs_and_cleans_up(box: FakeSandbox) -> None:
     assert box.destroyed == {"delete_orphan_snapshots": True}
 
 
+def test_run_python_reports_progress_stages(box: FakeSandbox) -> None:
+    stages: list[str] = []
+    result = run(
+        run_python("print('hi')", name="exec-test", on_stage=stages.append)
+    )
+
+    assert result.ok
+    assert stages == [
+        "Starting a fresh sandbox",
+        "Sandbox exec-test ready",
+        "Uploading the script and dataset",
+        "Running the analysis",
+        "Collecting artifacts",
+        "Destroying the sandbox",
+    ]
+
+
 def test_run_python_reports_timeout(box: FakeSandbox, monkeypatch: pytest.MonkeyPatch) -> None:
     async def never_finishes(_box: object, _limits: object) -> None:
         return None

@@ -15,10 +15,10 @@ import asyncio
 import secrets
 import sys
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path, PurePosixPath
-from typing import Mapping
 
 from vercel import sandbox
 from vercel.sandbox import (
@@ -95,6 +95,11 @@ def _append_engine_notes(text: str, notes: list[str]) -> str:
     return text + "".join(f"[engine] {note}\n" for note in notes)
 
 
+def _stage(on_stage: Callable[[str], None] | None, message: str) -> None:
+    if on_stage is not None:
+        on_stage(message)
+
+
 def _check_inputs(script: str, inputs: Mapping[str, bytes], limits: ExecutionLimits) -> None:
     total = len(script.encode("utf-8"))
     for name, data in inputs.items():
@@ -168,22 +173,26 @@ async def run_python(
     limits: ExecutionLimits | None = None,
     name: str | None = None,
     snapshot_id: str | None = None,
+    on_stage: Callable[[str], None] | None = None,
 ) -> ExecutionResult:
     """Execute ``script`` in a throwaway sandbox and return its outcome.
 
     When ``snapshot_id`` is omitted, ``SANDBOX_SNAPSHOT_ID`` is used if set.
-    That snapshot is where pandas and matplotlib live.
+    That snapshot is where pandas and matplotlib live. ``on_stage`` receives
+    short progress messages for a UI.
     """
     limits = limits or ExecutionLimits()
     inputs = dict(inputs or {})
     _check_inputs(script, inputs, limits)
 
     load_env()
+    _stage(on_stage, "Starting a fresh sandbox")
     box = await _create_sandbox(
         limits,
         name or f"exec-{secrets.token_hex(3)}",
         snapshot_id or sandbox_snapshot_id(),
     )
+    _stage(on_stage, f"Sandbox {box.name} ready")
 
     stdout = ""
     stderr = ""
@@ -194,7 +203,9 @@ async def run_python(
     notes: list[str] = []
 
     try:
+        _stage(on_stage, "Uploading the script and dataset")
         await _prepare(box, script, inputs)
+        _stage(on_stage, "Running the analysis")
         started = time.perf_counter()
         completed = await _execute(box, limits)
         duration = time.perf_counter() - started
@@ -215,9 +226,11 @@ async def run_python(
         if timed_out:
             notes.append("artifacts skipped because the execution timed out")
         else:
+            _stage(on_stage, "Collecting artifacts")
             artifacts, skipped = await _collect_artifacts(box, limits.max_artifact_bytes)
             notes.extend(skipped)
     finally:
+        _stage(on_stage, "Destroying the sandbox")
         try:
             await box.destroy(delete_orphan_snapshots=True)
         except Exception as exc:  # noqa: BLE001 - cleanup must not hide the result

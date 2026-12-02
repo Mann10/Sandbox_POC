@@ -1,0 +1,9 @@
+{
+  "columns": [
+    {"name": "region", "type": "string", "nullable": false},
+    {"name": "product", "type": "string", "nullable": false},
+    {"name": "units", "type": "integer", "nullable": true},
+    {"name": "revenue", "type": "number", "nullable": true},
+    {"name": "reviewed", "type": "boolean", "nullable": true}
+  ]
+}

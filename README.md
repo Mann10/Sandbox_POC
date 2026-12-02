@@ -2,14 +2,14 @@
 
 Minimal, working base for the [Vercel Sandbox](https://vercel.com/docs/sandbox) Python SDK,
 built up one stage at a time: foundation, execution engine, dataset ingestion,
-and prompt context.
+prompt context, code generation, and a Streamlit UI.
 
 ## What is set up
 
 | Item | Status |
 | --- | --- |
 | Git repository (`main` branch) | ✅ `.gitignore` keeps `.venv/`, `.env*`, `.vercel/` out of git |
-| Python env (`uv`, 3.12) | ✅ `.venv/` with `vercel-sandbox 1.2.0`, `python-dotenv`, `pytest` |
+| Python env (`uv`, 3.12) | ✅ `.venv/` with `vercel-sandbox 1.2.0`, `openai`, `streamlit`, `python-dotenv`, `pytest` |
 | Auth scaffolding | ✅ `sandbox_poc.settings` loads `.env.local`, validates credentials |
 | SDK verification | ✅ `sandbox-poc-verify` (offline) / `--online` (live API call) |
 | Sandbox create + terminate test | ✅ `sandbox-poc-smoke` |
@@ -18,14 +18,18 @@ and prompt context.
 | AI Gateway config | ✅ `.env.example`, `detect_ai()` — model, base URL, API key or OIDC fallback |
 | Skill context | ✅ `skills/analysis/SKILL.md`, loaded by `sandbox-poc-context` |
 | Analysis snapshot | ✅ `sandbox-poc-snapshot` — one-time pandas + matplotlib runtime |
+| Code generation | ✅ `sandbox_poc/llm.py` — one streamed AI Gateway call, no retries |
+| Streamlit UI | ✅ `app.py` — upload, chat, streamed code, sandbox progress, artifacts |
 
 ```
+app.py                    Streamlit UI: upload, chat, streamed code, results
 sandbox_poc/settings.py   .env loading, Sandbox and AI Gateway credential checks
 sandbox_poc/verify.py     installation + credential checks
 sandbox_poc/smoke.py      create → run commands → read/write files → destroy
 sandbox_poc/execution.py  execution engine + sandbox-poc-exec CLI
 sandbox_poc/ingestion.py  CSV validation, profiling, transfer check
 sandbox_poc/context.py    persona + skill loader + sandbox-poc-context CLI
+sandbox_poc/llm.py        AI Gateway client, streaming, code extraction
 sandbox_poc/snapshot.py   one-time pandas + matplotlib snapshot builder
 sandbox/requirements.txt  packages baked into the snapshot
 skills/analysis/          guidance the model gets on every call
@@ -300,7 +304,7 @@ uv run sandbox-poc-context --no-skills
 
 ```
 skills directory: ...\skills
-  analysis               3645 chars  ...\skills\analysis\SKILL.md
+  analysis               4195 chars  ...\skills\analysis\SKILL.md
 
 model : nvidia/nemotron-3.5-lightning-free
 auth  : api-key
@@ -383,11 +387,60 @@ The default snapshot lifetime is 30 days after last use. Use
 `--expiration-days 0` to keep it forever, or a shorter value to let it expire
 sooner. On Hobby, snapshot storage counts against the 15 GB lifetime allowance.
 
+## 9. Run the Streamlit UI
+
+The UI is the end-to-end path. It needs the AI key and the snapshot:
+
+```dotenv
+AI_GATEWAY_API_KEY=...
+SANDBOX_SNAPSHOT_ID=snap_...
+```
+
+```powershell
+uv run streamlit run app.py
+```
+
+The flow is one-way:
+
+1. Upload a CSV in the sidebar. A schema JSON is optional.
+2. The CSV is validated and profiled locally. The sidebar shows only the
+   data-free schema: column names, types, nullability, distinct counts.
+3. Ask a question in the chat box.
+4. The generated Python streams into the page as the model writes it.
+5. A status panel shows each sandbox step: start, ready, upload, run, collect,
+   destroy.
+6. Results appear as stdout, stderr, and artifacts. Images render inline, JSON
+   and text preview, and every artifact has a download button.
+
+Privacy: the model receives `dataset.schema()` plus the question. It never
+receives rows, sample values, top values, or aggregates. The CSV goes straight
+to the sandbox. The sandbox runs with `NetworkPolicy.deny_all()`.
+
+Failure behaviour: the script runs exactly once. If code generation or the
+sandbox fails, the page says so and shows the reason. A reply without a fenced
+Python block is reported, not executed as code. Nothing is sent back to the
+model, and nothing is retried automatically.
+
+The optional schema file uses the same shape as `sandbox-poc-ingest`:
+
+```json
+{"columns": [{"name": "revenue", "type": "number", "nullable": false}]}
+```
+
+A ready-to-try schema for the sample CSV is in `examples/schema.json`.
+
+If you change the CSV or the schema, the chat history resets because the old
+answers belong to the old columns. `Clear chat` resets it manually.
+
+The UI itself is not exercised end-to-end by the automated tests; only the
+offline helpers are. Run it yourself so the free-tier Gateway and Sandbox
+quotas are only spent on real requests.
+
 ## Tests and lint-ish checks
 
 ```powershell
 uv run pytest
-uv run python -m compileall -q sandbox_poc
+uv run python -m compileall -q app.py sandbox_poc tests
 ```
 
 ## Troubleshooting
@@ -407,6 +460,9 @@ uv run python -m compileall -q sandbox_poc
 | `model not found` | The free tier only has `nvidia/nemotron-3.5-lightning-free`; set `AI_MODEL` to a model you can access. |
 | `ModuleNotFoundError: pandas` / `matplotlib` | `SANDBOX_SNAPSHOT_ID` is missing or points at an expired snapshot; run `uv run sandbox-poc-snapshot` again. |
 | Snapshot not found / wrong region | Snapshots are region-specific; rebuild in the region you run in (`iad1` by default). |
+| `streamlit` not found | Run `uv sync`; Streamlit is a project dependency. |
+| UI: "did not return a fenced Python block" | The model replied with prose instead of code; ask a more specific question. |
+| UI: "the script timed out" | The 60-second sandbox limit was hit; ask for a smaller analysis. |
 
 ## Cost / safety notes
 
@@ -419,12 +475,15 @@ uv run python -m compileall -q sandbox_poc
 - Avoid printing `VERCEL_TOKEN` / `VERCEL_OIDC_TOKEN`; the helpers redact it on purpose.
 - The AI only ever receives `dataset.schema()`. Never pass `profile.to_dict()`,
   sample rows, top values, or raw stderr/tracebacks to the model; tracebacks can
-  quote cell values. Redact errors in the stage 5 self-correction loop.
+  quote cell values. The UI shows stderr to the user only, and nothing is sent
+  back to the model.
 - The free Gateway model may retain prompts for model improvement. Sending only
   the schema keeps that exposure to column metadata.
 
-## Ready for the next stage
+## Where this leaves the POC
 
-Everything after this is additive: add a module under `sandbox_poc/`, a
-`sandbox-poc-*` script in `pyproject.toml`, and reuse `load_env()`,
-`resolve_credentials()`, and `SANDBOX_SNAPSHOT_ID` for auth and runtime.
+The end-to-end path is complete: upload → local profile → data-free schema → one
+model call → one sandbox run → artifacts. Everything after this is additive:
+add a module under `sandbox_poc/`, a `sandbox-poc-*` script in `pyproject.toml`,
+and reuse `load_env()`, `resolve_credentials()`, and `SANDBOX_SNAPSHOT_ID` for
+auth and runtime.
