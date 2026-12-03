@@ -5,6 +5,7 @@ description = "Proof of concept for the Vercel Sandbox Python SDK"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "langsmith>=0.3.0",
     "openai>=1.60.0",
     "pyright>=1.1.414",
     "python-dotenv>=1.2.4",

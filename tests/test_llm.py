@@ -23,6 +23,9 @@ SCHEMA = {
 @pytest.fixture(autouse=True)
 def no_real_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm, "load_env", lambda: ())
+    # Keep LangSmith inert even when the developer's shell enables it.
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.delenv("LANGCHAIN_TRACING_V2", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -129,9 +132,7 @@ def patch_client(
 ) -> FakeClient:
     client = FakeClient(responses)
     monkeypatch.setattr(llm, "_client", lambda: client)
-    monkeypatch.setattr(
-        llm, "detect_ai", lambda: SimpleNamespace(model="test-model")
-    )
+    monkeypatch.setattr(llm, "detect_ai", lambda: SimpleNamespace(model="test-model"))
     return client
 
 
@@ -247,9 +248,7 @@ def test_generate_code_runs_prep_then_analysis(
     code = generate_code("count rows", SCHEMA)
 
     assert code == (
-        "import pandas as pd\n"
-        "df = pd.read_csv('sales.csv')\n"
-        "print(len(df))\n"
+        "import pandas as pd\ndf = pd.read_csv('sales.csv')\nprint(len(df))\n"
     )
     assert len(client.captured) == 2
     assert client.captured[0]["stream"] is True
@@ -404,15 +403,14 @@ def test_generate_code_wraps_gateway_errors(
             raise RuntimeError("gateway exploded")
 
     monkeypatch.setattr(llm, "_client", BrokenClient)
-    monkeypatch.setattr(
-        llm, "detect_ai", lambda: SimpleNamespace(model="test-model")
-    )
+    monkeypatch.setattr(llm, "detect_ai", lambda: SimpleNamespace(model="test-model"))
 
     with pytest.raises(LLMError, match="gateway exploded"):
         generate_code("say hi", SCHEMA)
 
 
 def test_client_disables_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(llm, "tracing_enabled", lambda: False)
     captured: dict[str, object] = {}
 
     class FakeOpenAI:
@@ -441,9 +439,64 @@ def test_client_requires_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         llm,
         "detect_ai",
-        lambda: SimpleNamespace(api_key=None, base_url="https://example.test/v1", model="m"),
+        lambda: SimpleNamespace(
+            api_key=None, base_url="https://example.test/v1", model="m"
+        ),
     )
     monkeypatch.delenv("VERCEL_OIDC_TOKEN", raising=False)
 
     with pytest.raises(LLMError, match="No AI Gateway credentials"):
         llm._client()
+
+
+def _stub_openai(monkeypatch: pytest.MonkeyPatch) -> object:
+    raw = object()
+    monkeypatch.setattr(llm, "OpenAI", lambda **kwargs: raw)
+    monkeypatch.setattr(
+        llm,
+        "detect_ai",
+        lambda: SimpleNamespace(
+            api_key="key",
+            base_url="https://example.test/v1",
+            model="test-model",
+        ),
+    )
+    return raw
+
+
+def test_client_skips_langsmith_when_tracing_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = _stub_openai(monkeypatch)
+    monkeypatch.setattr(llm, "tracing_enabled", lambda: False)
+    monkeypatch.setattr(
+        llm, "wrap_openai", lambda client: pytest.fail("should not wrap")
+    )
+
+    assert llm._client() is raw
+
+
+def test_client_wraps_with_langsmith_when_tracing_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = _stub_openai(monkeypatch)
+    wrapped = object()
+    monkeypatch.setattr(llm, "tracing_enabled", lambda: True)
+    monkeypatch.setattr(llm, "wrap_openai", lambda client: wrapped)
+
+    assert llm._client() is wrapped
+    assert raw is not wrapped
+
+
+def test_client_falls_back_when_langsmith_wrapping_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = _stub_openai(monkeypatch)
+    monkeypatch.setattr(llm, "tracing_enabled", lambda: True)
+
+    def boom(client: object) -> object:
+        raise RuntimeError("tracer unavailable")
+
+    monkeypatch.setattr(llm, "wrap_openai", boom)
+
+    assert llm._client() is raw

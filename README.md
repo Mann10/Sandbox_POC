@@ -314,6 +314,28 @@ SANDBOX_POC_LOG_LEVEL=OFF       # silence the project logger
 `AI_MAX_OUTPUT_TOKENS` (default `32000`) caps generated output per stage. It is
 a ceiling, not a charge; raise it if a stage reports truncation.
 
+### 7.1.2 Optional LangSmith tracing
+
+Tracing is off by default and needs no code changes to disable. Add these to
+`.env` to turn it on:
+
+```dotenv
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=your_langsmith_api_key
+LANGSMITH_PROJECT=sandbox-poc
+```
+
+`LANGCHAIN_TRACING_V2=true` works as an alias for `LANGSMITH_TRACING`. Create a
+key at <https://smith.langchain.com> (Settings → API Keys). For a self-hosted
+instance, also set `LANGSMITH_ENDPOINT`.
+
+When enabled, `generate_code` is the parent trace (`generate_analysis_code`) and
+every model call nests under it as a child LLM run with the prompt, streamed
+output, latency, finish reason, and token usage. If the free gateway omits the
+usage object on a truncated stream, the trace still records the prompt, output,
+and error. A missing key or a tracer failure only logs a warning; code
+generation continues normally.
+
 ### 7.2 Preview the prompt
 
 ```powershell
@@ -484,6 +506,7 @@ uv run python -m compileall -q app.py sandbox_poc tests
 | `streamlit` not found | Run `uv sync`; Streamlit is a project dependency. |
 | UI: "did not return a usable Python script" | The model replied with prose or an unusable block; ask a more specific question. |
 | UI: "Generation was truncated" | The stage hit `AI_MAX_OUTPUT_TOKENS`; raise it in `.env` (a cap, not a charge) or ask for a smaller analysis. |
+| LangSmith traces do not appear | Set `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY`, and `LANGSMITH_PROJECT`, then restart Streamlit. Check the terminal for a "could not wrap the client" warning. |
 | UI: "the script timed out" | The 60-second sandbox limit was hit; ask for a smaller analysis. |
 
 ## Cost / safety notes

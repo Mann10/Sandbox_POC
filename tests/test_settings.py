@@ -9,10 +9,12 @@ from sandbox_poc.settings import (
     AI_GATEWAY_BASE_URL,
     DEFAULT_AI_MODEL,
     SNAPSHOT_ENV,
+    TRACING_ENV_VARS,
     Credentials,
     detect_ai,
     detect_auth,
     sandbox_snapshot_id,
+    tracing_enabled,
 )
 
 
@@ -25,6 +27,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "AI_MODEL",
         "AI_GATEWAY_BASE_URL",
         SNAPSHOT_ENV,
+        *TRACING_ENV_VARS,
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -103,3 +106,21 @@ def test_snapshot_id_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setenv(SNAPSHOT_ENV, " snap_123 ")
     assert sandbox_snapshot_id() == "snap_123"
+
+
+def test_tracing_is_off_by_default() -> None:
+    assert not tracing_enabled()
+
+
+@pytest.mark.parametrize("name", TRACING_ENV_VARS)
+def test_tracing_reads_either_env_var(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv(name, "true")
+    assert tracing_enabled()
+
+
+def test_tracing_ignores_falsey_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LANGSMITH_TRACING", "0")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
+    assert not tracing_enabled()

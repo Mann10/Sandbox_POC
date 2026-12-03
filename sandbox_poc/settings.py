@@ -58,6 +58,20 @@ def _env(name: str) -> str | None:
 
 LOG_LEVEL_ENV = "SANDBOX_POC_LOG_LEVEL"
 
+TRACING_ENV_VARS: tuple[str, ...] = ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2")
+
+
+def tracing_enabled() -> bool:
+    """Whether LangSmith tracing is switched on through the environment.
+
+    The SDK accepts either ``LANGSMITH_TRACING`` or the older
+    ``LANGCHAIN_TRACING_V2``; both are treated the same here.
+    """
+    return any(
+        (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
+        for name in TRACING_ENV_VARS
+    )
+
 
 def configure_logging() -> None:
     """Send project logs to the terminal where Streamlit is running.

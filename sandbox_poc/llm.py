@@ -17,9 +17,32 @@ from typing import Any
 from openai import OpenAI
 
 from .context import system_prompt
-from .settings import AI_SETUP_HINT, detect_ai, load_env
+from .settings import AI_SETUP_HINT, detect_ai, load_env, tracing_enabled
+
+try:  # LangSmith is optional at runtime; tracing stays off without a key.
+    from langsmith import traceable
+    from langsmith.wrappers import wrap_openai
+except ImportError:  # pragma: no cover - the dependency is declared
+    traceable = None  # type: ignore[assignment]
+    wrap_openai = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
+
+
+def _traced(name: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Return ``@traceable`` when LangSmith is installed, else a no-op.
+
+    Tracing also stays inert unless ``LANGSMITH_TRACING`` is enabled, so a
+    missing key never changes behaviour.
+    """
+    if traceable is None:
+
+        def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+            return func
+
+        return decorator
+    return traceable(name=name)
+
 
 _OPEN_FENCE = re.compile(r"^[ \t]{0,3}(?P<fence>`{3,}|~{3,})(?P<info>[^\r\n]*)$")
 _CLOSE_FENCE = re.compile(r"^[ \t]{0,3}(?P<fence>`{3,}|~{3,})[ \t]*$")
@@ -214,12 +237,21 @@ def _client() -> OpenAI:
     token = settings.api_key or os.environ.get("VERCEL_OIDC_TOKEN", "").strip()
     if not token:
         raise LLMError(f"No AI Gateway credentials.\n\n{AI_SETUP_HINT}")
-    return OpenAI(
+    client = OpenAI(
         api_key=token,
         base_url=settings.base_url,
         timeout=120.0,
         max_retries=0,
     )
+    if wrap_openai is None or not tracing_enabled():
+        return client
+    try:
+        # Logs each completion (prompt, streamed output, usage) under the
+        # current traceable run so every stage nests under generate_code.
+        return wrap_openai(client)
+    except Exception as exc:  # noqa: BLE001 - tracing must never break generation
+        logger.warning("LangSmith could not wrap the client; tracing disabled: %s", exc)
+        return client
 
 
 def _run_cmd(args: list[str], cwd: str) -> tuple[int, str]:
@@ -411,6 +443,7 @@ def _call_model_once(
     return code
 
 
+@_traced("generate_analysis_code")
 def generate_code(
     question: str,
     schema: dict[str, Any],
