@@ -64,6 +64,3 @@ def test_repository_analysis_skill_is_loaded() -> None:
     assert "pandas" in prompt
     assert "matplotlib" in prompt
     assert "/vercel/output" in prompt
-    # The snapshot has no tabulate, so to_markdown() would crash at runtime.
-    assert "tabulate" in prompt
-    assert "to_markdown" in prompt

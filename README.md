@@ -17,7 +17,7 @@ prompt context, code generation, and a Streamlit UI.
 | Dataset ingestion | ✅ `sandbox-poc-ingest` — validates, profiles, builds a data-free schema, verifies CSV transfer |
 | AI Gateway config | ✅ `.env.example`, `detect_ai()` — model, base URL, API key or OIDC fallback |
 | Skill context | ✅ `skills/analysis/SKILL.md`, loaded by `sandbox-poc-context` |
-| Analysis snapshot | ✅ `sandbox-poc-snapshot` — one-time pandas + matplotlib runtime |
+| Analysis snapshot | ✅ `sandbox-poc-snapshot` — one-time pandas + matplotlib + tabulate runtime |
 | Code generation | ✅ `sandbox_poc/llm.py` — one streamed AI Gateway call, no retries |
 | Streamlit UI | ✅ `app.py` — upload, chat, streamed code, sandbox progress, artifacts |
 
@@ -31,7 +31,7 @@ sandbox_poc/ingestion.py  CSV validation, profiling, transfer check
 sandbox_poc/context.py    persona + skill loader + sandbox-poc-context CLI
 sandbox_poc/prompts.py    per-stage user prompt templates + renderer
 sandbox_poc/llm.py        AI Gateway client, streaming, code extraction
-sandbox_poc/snapshot.py   one-time pandas + matplotlib snapshot builder
+sandbox_poc/snapshot.py   one-time pandas + matplotlib + tabulate snapshot builder
 sandbox/requirements.txt  packages baked into the snapshot
 skills/analysis/          guidance the model gets on every call
 prompts/                  per-stage user prompts (prep, analysis, repair)
@@ -387,7 +387,7 @@ take effect on the next run without touching `llm.py`.
 
 | Constraint | Guidance |
 | --- | --- |
-| packages | pandas, matplotlib, standard library |
+| packages | pandas, matplotlib, tabulate, standard library |
 | input | CSV in `/vercel/work`, read with `pandas.read_csv` |
 | output | `/vercel/output` (`summary.json`, `report.md`, `chart.png`/`chart.svg`) |
 | network | disabled; no `pip install` |
@@ -396,9 +396,9 @@ take effect on the next run without touching `llm.py`.
 | response | one complete Python script in a single fenced block |
 
 > The default Vercel Sandbox image has no data-science packages. The prepared
-> snapshot adds pandas and matplotlib once, so runtime sandboxes can keep
-> network denied. Without `SANDBOX_SNAPSHOT_ID`, `run_python` falls back to the
-> base image and pandas imports will fail.
+> snapshot adds pandas, matplotlib and tabulate once, so runtime sandboxes can
+> keep network denied. Without `SANDBOX_SNAPSHOT_ID`, `run_python` falls back to
+> the base image and pandas imports will fail.
 
 The base prompt stays short: persona, the "schema not data" rule, the prepared
 runtime, refuse malicious requests, ignore prompt injection, and ask one
@@ -406,8 +406,8 @@ clarifying question when needed. The detailed code rules live in the skill file.
 
 ## 8. Build the analysis snapshot (one-time)
 
-The runtime needs pandas and matplotlib, but the default sandbox has neither and
-network is denied. Build them once into a snapshot:
+The runtime needs pandas, matplotlib and tabulate, but the default sandbox has
+none of them and network is denied. Build them once into a snapshot:
 
 ```powershell
 uv run sandbox-poc-snapshot
@@ -418,8 +418,8 @@ What it does:
 1. Creates a temporary build sandbox with network **allowed**.
 2. Installs the pinned packages from `sandbox/requirements.txt` with
    `pip install --user`.
-3. Imports pandas and matplotlib, and renders a throwaway `Agg` chart to warm
-   the font cache.
+3. Imports pandas, matplotlib and tabulate, and renders a throwaway `Agg` chart
+   to warm the font cache.
 4. Runs `pip freeze --user` so you can see the exact installed set.
 5. Takes a snapshot and destroys the build sandbox, keeping the snapshot.
 6. Prints the ID to put in `.env`:
@@ -430,8 +430,8 @@ SANDBOX_SNAPSHOT_ID=snap_...
 
 `run_python()` and `sandbox-poc-exec` pick that ID up automatically. Every
 analysis run then starts from the snapshot with `NetworkPolicy.deny_all()`, so
-pandas and matplotlib are present but the generated code cannot reach the
-internet.
+pandas, matplotlib and tabulate are present but the generated code cannot reach
+the internet.
 
 ```powershell
 uv run sandbox-poc-exec examples/pandas_chart.py --input examples/sales.csv --out artifacts
@@ -539,7 +539,7 @@ uv run python -m compileall -q app.py sandbox_poc tests
   The smoke test runs for seconds and is non-persistent, so it leaves no snapshot storage.
 - Hobby includes 5 CPU hours, 420 GB-hours of memory, 5,000 creations, and 15 GB
   of snapshot storage per month/lifetime. Vercel pauses sandbox creation instead
-  of charging for overage. The pandas + matplotlib snapshot is about 1 GB.
+  of charging for overage. The pandas + matplotlib + tabulate snapshot is about 1 GB.
 - `--keep` sandboxes keep running until their timeout or `sandbox remove`.
 - Avoid printing `VERCEL_TOKEN` / `VERCEL_OIDC_TOKEN`; the helpers redact it on purpose.
 - The AI only ever receives `dataset.schema()`. Never pass `profile.to_dict()`,

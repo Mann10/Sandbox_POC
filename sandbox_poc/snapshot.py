@@ -12,10 +12,10 @@ import asyncio
 import json
 import secrets
 import sys
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Sequence
 
 from vercel import sandbox
 from vercel.sandbox import NetworkPolicy, SandboxError, SandboxResources
@@ -35,10 +35,12 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
+import tabulate
 
 print(f"python {sys.version.split()[0]}")
 print(f"pandas {pd.__version__}")
 print(f"matplotlib {matplotlib.__version__}")
+print(f"tabulate {tabulate.__version__}")
 
 figure, axes = plt.subplots(figsize=(2, 1))
 axes.plot([0, 1], [0, 1])
@@ -88,7 +90,7 @@ def _format_expiry(value: object) -> str | None:
         return None
     if isinstance(value, (int, float)):
         # The API reports milliseconds since the epoch.
-        moment = datetime.fromtimestamp(value / 1000, tz=timezone.utc)
+        moment = datetime.fromtimestamp(value / 1000, tz=UTC)
         return moment.date().isoformat()
     return str(value)
 
@@ -110,7 +112,9 @@ async def _run(
     )
     if result.returncode != 0:
         detail = _decode(result.stderr).strip() or _decode(result.stdout).strip()
-        raise SnapshotError(f"{label} failed (exit {result.returncode}): {detail or 'no output'}")
+        raise SnapshotError(
+            f"{label} failed (exit {result.returncode}): {detail or 'no output'}"
+        )
     return _decode(result.stdout)
 
 
@@ -125,7 +129,9 @@ async def _create_build_sandbox(name: str) -> object:
             tags={"purpose": "snapshot-build"},
         )
     except SandboxError as exc:
-        raise SnapshotError(f"could not create build sandbox: {exc}\n\n{SETUP_HINT}") from exc
+        raise SnapshotError(
+            f"could not create build sandbox: {exc}\n\n{SETUP_HINT}"
+        ) from exc
 
 
 async def build_snapshot(
@@ -159,13 +165,23 @@ async def build_snapshot(
 
         await _run(
             box,
-            ["-m", "pip", "install", "--user", "--no-cache-dir", "-r", "requirements.txt"],
+            [
+                "-m",
+                "pip",
+                "install",
+                "--user",
+                "--no-cache-dir",
+                "-r",
+                "requirements.txt",
+            ],
             cwd=WORK_DIR,
             timeout=900,
             label="pip install",
         )
         warmup = _lines(
-            await _run(box, ["warmup.py"], cwd=WORK_DIR, timeout=180, label="import check")
+            await _run(
+                box, ["warmup.py"], cwd=WORK_DIR, timeout=180, label="import check"
+            )
         )
         packages = _lines(
             await _run(
@@ -230,7 +246,9 @@ def main(argv: list[str] | None = None) -> int:
         help="snapshot lifetime after last use; 0 means never expire",
     )
     parser.add_argument("--name", help="build sandbox name")
-    parser.add_argument("--json", action="store_true", help="print machine-readable output")
+    parser.add_argument(
+        "--json", action="store_true", help="print machine-readable output"
+    )
     args = parser.parse_args(argv)
 
     try:

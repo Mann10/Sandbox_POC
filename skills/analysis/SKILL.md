@@ -10,8 +10,7 @@ Generate complete, concise Python scripts for data analysis in a locked-down Ver
 - The CSV is the ONLY data file in `/vercel/work`. There is no `schema.json`, config, or data dictionary. Never open, glob, or list any other file; read only the schema-provided CSV.
 - Save all deliverables under `/vercel/output`.
 - No network access or package installation.
-- Only pandas and matplotlib are available. seaborn, scipy, openpyxl and tabulate are NOT installed.
-- Do not call `DataFrame.to_markdown()` or `Series.to_markdown()`: they require tabulate. Build Markdown tables with `to_string()` inside plain f-strings, or write the Markdown manually.
+- seaborn, scipy and openpyxl are unavailable.
 
 ## Data Handling
 
@@ -66,8 +65,6 @@ Every successful analysis must produce:
 1. `chart.png` - requested visualization.
 2. `summary.json` - structured analysis results.
 3. `report.md` - concise report containing the title, row count, requested metrics and missing-data caveats.
-
-Build `report.md` from plain f-strings and `DataFrame.to_string()`; never use `to_markdown()`, which needs the missing tabulate package.
 
 Print a short human-readable summary to stdout.
 
