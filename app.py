@@ -32,6 +32,7 @@ from sandbox_poc.llm import LLMError, generate_code
 from sandbox_poc.settings import (
     AI_SETUP_HINT,
     SNAPSHOT_ENV,
+    configure_logging,
     detect_ai,
     detect_auth,
     load_env,
@@ -236,6 +237,7 @@ def _render_turn(index: int, turn: dict[str, Any]) -> None:
 def main() -> None:
     st.set_page_config(page_title="Sandbox Analyst", page_icon="🧪", layout="wide")
     load_env()
+    configure_logging()
 
     for name, default in (
         ("turns", []),

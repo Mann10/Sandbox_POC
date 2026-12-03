@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from sandbox_poc import llm
-from sandbox_poc.llm import LLMError, build_messages, extract_code, generate_code
+from sandbox_poc.llm import LLMError, extract_code, generate_code
 
 SCHEMA = {
     "name": "sales.csv",
@@ -25,33 +25,114 @@ def no_real_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm, "load_env", lambda: ())
 
 
+@pytest.fixture(autouse=True)
+def no_external_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Do not shell out to ruff/pyright from unit tests."""
+    monkeypatch.setattr(llm, "_run_deterministic_checks", lambda code: (code, ""))
+
+
 class FakeStream:
-    def __init__(self, chunks: list[str]) -> None:
+    def __init__(
+        self,
+        chunks: list[str | None],
+        *,
+        finish_reason: str | None = "stop",
+        usage: object | None = None,
+    ) -> None:
         self.chunks = chunks
+        self.finish_reason = finish_reason
+        self.usage = usage
 
     def __iter__(self):
         for chunk in self.chunks:
             if chunk is None:
-                yield SimpleNamespace(choices=[])
-            else:
-                yield SimpleNamespace(
-                    choices=[SimpleNamespace(delta=SimpleNamespace(content=chunk))]
-                )
+                yield SimpleNamespace(choices=[], usage=None)
+                continue
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content=chunk),
+                        finish_reason=None,
+                    )
+                ],
+                usage=None,
+            )
+
+        if self.finish_reason is not None:
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content=None),
+                        finish_reason=self.finish_reason,
+                    )
+                ],
+                usage=self.usage,
+            )
+        elif self.usage is not None:
+            yield SimpleNamespace(choices=[], usage=self.usage)
 
 
 class FakeCompletions:
-    def __init__(self, chunks: list[str], captured: dict[str, object]) -> None:
-        self.chunks = chunks
+    def __init__(
+        self,
+        responses: list[FakeStream],
+        captured: list[dict[str, object]],
+    ) -> None:
+        self.responses = list(responses)
         self.captured = captured
+        self.index = 0
 
     def create(self, **kwargs: object) -> FakeStream:
-        self.captured.update(kwargs)
-        return FakeStream(self.chunks)
+        self.captured.append(kwargs)
+        response = self.responses[self.index]
+        self.index += 1
+        return response
 
 
 class FakeClient:
-    def __init__(self, chunks: list[str], captured: dict[str, object]) -> None:
-        self.chat = SimpleNamespace(completions=FakeCompletions(chunks, captured))
+    def __init__(
+        self,
+        responses: list[FakeStream],
+        captured: list[dict[str, object]] | None = None,
+    ) -> None:
+        self.captured = captured if captured is not None else []
+        self.chat = SimpleNamespace(
+            completions=FakeCompletions(responses, self.captured)
+        )
+
+
+def code_response(
+    code: str,
+    *,
+    finish_reason: str = "stop",
+    usage: object | None = None,
+) -> FakeStream:
+    return FakeStream(
+        ["```python\n", f"{code}\n", "```\n"],
+        finish_reason=finish_reason,
+        usage=usage,
+    )
+
+
+def token_usage(prompt: int = 100, completion: int = 20, reasoning: int = 0) -> object:
+    return SimpleNamespace(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=prompt + completion,
+        completion_tokens_details=SimpleNamespace(reasoning_tokens=reasoning),
+    )
+
+
+def patch_client(
+    monkeypatch: pytest.MonkeyPatch,
+    responses: list[FakeStream],
+) -> FakeClient:
+    client = FakeClient(responses)
+    monkeypatch.setattr(llm, "_client", lambda: client)
+    monkeypatch.setattr(
+        llm, "detect_ai", lambda: SimpleNamespace(model="test-model")
+    )
+    return client
 
 
 def test_extract_code_takes_the_first_fenced_block() -> None:
@@ -128,8 +209,8 @@ def test_extract_code_handles_empty_text() -> None:
     assert extract_code("   ") == ""
 
 
-def test_build_messages_sends_only_the_schema_and_question() -> None:
-    messages = build_messages(SCHEMA, "  revenue by region?  ")
+def test_prep_messages_send_only_the_schema_and_question() -> None:
+    messages = llm._build_prep_messages(SCHEMA, "  revenue by region?  ")
 
     assert [message["role"] for message in messages] == ["system", "user"]
     assert "never the raw data" in messages[0]["content"]
@@ -141,24 +222,132 @@ def test_build_messages_sends_only_the_schema_and_question() -> None:
     assert "top values" not in user.lower()
 
 
-def test_generate_code_streams_and_returns_the_script(
+def test_analysis_and_fix_messages_include_previous_code() -> None:
+    analysis = llm._build_analysis_messages(SCHEMA, "chart it", "print('prep')")
+    assert "print('prep')" in analysis[1]["content"]
+
+    fix = llm._build_fix_messages(SCHEMA, "chart it", "print('bad')", "F401")
+    assert "print('bad')" in fix[1]["content"]
+    assert "F401" in fix[1]["content"]
+
+
+def test_generate_code_runs_prep_then_analysis(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    captured: dict[str, object] = {}
-    chunks = ["```python\n", "print('hi')\n", None, "```\n"]
-    monkeypatch.setattr(llm, "_client", lambda: FakeClient(chunks, captured))
-    monkeypatch.setattr(
-        llm, "detect_ai", lambda: SimpleNamespace(model="test-model")
+    client = patch_client(
+        monkeypatch,
+        [
+            code_response("import pandas as pd\ndf = pd.read_csv('sales.csv')"),
+            code_response(
+                "import pandas as pd\ndf = pd.read_csv('sales.csv')\nprint(len(df))"
+            ),
+        ],
     )
 
-    deltas: list[str] = []
-    code = generate_code("say hi", SCHEMA, on_delta=deltas.append)
+    code = generate_code("count rows", SCHEMA)
 
-    assert code == "print('hi')\n"
-    assert "".join(deltas) == "```python\nprint('hi')\n```\n"
-    assert captured["model"] == "test-model"
-    assert captured["stream"] is True
-    assert captured["temperature"] == 0.2
+    assert code == (
+        "import pandas as pd\n"
+        "df = pd.read_csv('sales.csv')\n"
+        "print(len(df))\n"
+    )
+    assert len(client.captured) == 2
+    assert client.captured[0]["stream"] is True
+    assert client.captured[0]["stream_options"] == {"include_usage": True}
+    assert client.captured[0]["extra_body"] == {
+        "enable_thinking": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    assert "Part 1" in client.captured[0]["messages"][1]["content"]
+    assert "Part 1 code" in client.captured[1]["messages"][1]["content"]
+
+
+def test_generate_code_emits_stage_markers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_client(
+        monkeypatch,
+        [code_response("print(1)"), code_response("print(1)")],
+    )
+
+    chunks: list[str] = []
+    generate_code("say hi", SCHEMA, on_delta=chunks.append)
+
+    text = "".join(chunks)
+    assert "# === Step 1A: Data Prep ===" in text
+    assert "# === Step 1B: Combined Script ===" in text
+
+
+def test_generate_code_logs_prompt_and_raw_response(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    patch_client(
+        monkeypatch,
+        [
+            code_response("print(1)", usage=token_usage()),
+            code_response("print(1)", usage=token_usage()),
+        ],
+    )
+
+    with caplog.at_level("INFO", logger="sandbox_poc.llm"):
+        generate_code("say hi", SCHEMA)
+
+    assert "AI request | Step 1A: Data Prep" in caplog.text
+    assert "--- SYSTEM" in caplog.text
+    assert "never the raw data" in caplog.text
+    assert "--- RAW RESPONSE" in caplog.text
+    assert (
+        "AI token usage | Step 1A: Data Prep | input=100 | output=20 | total=120"
+        in caplog.text
+    )
+
+
+def test_generate_code_repairs_once_when_diagnostics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checks = iter(
+        [
+            ("print('fixed A')\n", "[ruff] F401"),
+            ("print('fixed B')\n", ""),
+        ]
+    )
+    monkeypatch.setattr(llm, "_run_deterministic_checks", lambda code: next(checks))
+
+    client = patch_client(
+        monkeypatch,
+        [
+            code_response("print('prep')"),
+            code_response("print('analysis')"),
+            code_response("print('repair')"),
+        ],
+    )
+
+    code = generate_code("say hi", SCHEMA)
+
+    assert code == "print('fixed B')\n"
+    assert len(client.captured) == 3
+    fix_messages = client.captured[2]["messages"]
+    assert "Diagnostics:" in fix_messages[1]["content"]
+    assert "F401" in fix_messages[1]["content"]
+
+
+def test_generate_code_reports_truncation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_client(
+        monkeypatch,
+        [
+            code_response(
+                "print(1)",
+                finish_reason="length",
+                usage=token_usage(completion=16000),
+            )
+        ],
+    )
+
+    with pytest.raises(LLMError, match="truncated"):
+        generate_code("say hi", SCHEMA)
 
 
 def test_generate_code_requires_a_question() -> None:
@@ -169,51 +358,39 @@ def test_generate_code_requires_a_question() -> None:
 def test_generate_code_rejects_an_empty_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(llm, "_client", lambda: FakeClient([], {}))
-    monkeypatch.setattr(
-        llm, "detect_ai", lambda: SimpleNamespace(model="test-model")
-    )
+    patch_client(monkeypatch, [FakeStream([], finish_reason="stop")])
 
     with pytest.raises(LLMError, match="did not return a usable Python script"):
         generate_code("say hi", SCHEMA)
 
 
-def test_generate_code_extracts_code_from_a_doubled_fence(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    chunks = ["````python\n", "```python\n", "print('hi')\n", "```\n", "````"]
-    monkeypatch.setattr(llm, "_client", lambda: FakeClient(chunks, {}))
-    monkeypatch.setattr(
-        llm, "detect_ai", lambda: SimpleNamespace(model="test-model")
-    )
-
-    assert generate_code("say hi", SCHEMA) == "print('hi')\n"
-
-
 def test_generate_code_rejects_a_prose_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    chunks = ["Which column should I group by?"]
-    monkeypatch.setattr(llm, "_client", lambda: FakeClient(chunks, {}))
-    monkeypatch.setattr(
-        llm, "detect_ai", lambda: SimpleNamespace(model="test-model")
+    patch_client(
+        monkeypatch,
+        [FakeStream(["Which column should I group by?"], finish_reason="stop")],
     )
 
     with pytest.raises(LLMError, match="Which column should I group by?"):
         generate_code("chart it", SCHEMA)
 
 
-def test_generate_code_rejects_an_empty_fence(
+def test_generate_code_extracts_code_from_a_doubled_fence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    chunks = ["```python\n", "```"]
-    monkeypatch.setattr(llm, "_client", lambda: FakeClient(chunks, {}))
-    monkeypatch.setattr(
-        llm, "detect_ai", lambda: SimpleNamespace(model="test-model")
+    patch_client(
+        monkeypatch,
+        [
+            FakeStream(
+                ["````python\n", "```python\n", "print('hi')\n", "```\n", "````"],
+                finish_reason="stop",
+            ),
+            code_response("print('hi')"),
+        ],
     )
 
-    with pytest.raises(LLMError, match="did not return a usable Python script"):
-        generate_code("say hi", SCHEMA)
+    assert generate_code("say hi", SCHEMA) == "print('hi')\n"
 
 
 def test_generate_code_wraps_gateway_errors(

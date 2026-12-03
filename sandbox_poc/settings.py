@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,6 +54,36 @@ def load_env() -> tuple[Path, ...]:
 def _env(name: str) -> str | None:
     value = os.environ.get(name, "").strip()
     return value or None
+
+
+LOG_LEVEL_ENV = "SANDBOX_POC_LOG_LEVEL"
+
+
+def configure_logging() -> None:
+    """Send project logs to the terminal where Streamlit is running.
+
+    The level comes from ``SANDBOX_POC_LOG_LEVEL`` (default ``INFO``). Set it
+    to ``WARNING`` to hide prompts and responses, or ``OFF`` to silence the
+    project logger entirely.
+    """
+    name = (_env(LOG_LEVEL_ENV) or "INFO").upper()
+    if name in {"OFF", "NONE", "0", "FALSE"}:
+        level = logging.CRITICAL + 1
+    else:
+        level = getattr(logging, name, logging.INFO)
+
+    package_logger = logging.getLogger("sandbox_poc")
+    if not package_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(
+            logging.Formatter(
+                "%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
+                datefmt="%H:%M:%S",
+            )
+        )
+        package_logger.addHandler(handler)
+    package_logger.setLevel(level)
+    package_logger.propagate = False
 
 
 def sandbox_snapshot_id() -> str | None:

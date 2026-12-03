@@ -6,7 +6,9 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "openai>=1.60.0",
+    "pyright>=1.1.414",
     "python-dotenv>=1.2.4",
+    "ruff>=0.17.6",
     "streamlit>=1.40.0",
     "vercel-sandbox>=1.2.0",
 ]

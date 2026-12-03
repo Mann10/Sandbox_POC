@@ -294,6 +294,26 @@ defaults to `https://ai-gateway.vercel.sh/v1`.
 `vercel env pull` also satisfies that fallback, so `--list` may show
 `auth: oidc` even before you add a key.
 
+### 7.1.1 Follow the tokens in the terminal
+
+The terminal running `uv run streamlit run app.py` prints, for every model stage:
+
+- `AI request | <stage>` with the model, message count, input size, and `max_tokens`
+- the full `SYSTEM` and `USER` payloads that are sent (schema + question only)
+- `AI response` with `finish_reason` and output size, plus the raw streamed text
+- `AI token usage` with input, output, total, and reasoning tokens
+
+Set `SANDBOX_POC_LOG_LEVEL` in `.env` to control it:
+
+```dotenv
+SANDBOX_POC_LOG_LEVEL=INFO      # default: prompts, responses, usage
+SANDBOX_POC_LOG_LEVEL=WARNING   # hide prompts/responses
+SANDBOX_POC_LOG_LEVEL=OFF       # silence the project logger
+```
+
+`AI_MAX_OUTPUT_TOKENS` (default `32000`) caps generated output per stage. It is
+a ceiling, not a charge; raise it if a stage reports truncation.
+
 ### 7.2 Preview the prompt
 
 ```powershell
@@ -463,6 +483,7 @@ uv run python -m compileall -q app.py sandbox_poc tests
 | Snapshot not found / wrong region | Snapshots are region-specific; rebuild in the region you run in (`iad1` by default). |
 | `streamlit` not found | Run `uv sync`; Streamlit is a project dependency. |
 | UI: "did not return a usable Python script" | The model replied with prose or an unusable block; ask a more specific question. |
+| UI: "Generation was truncated" | The stage hit `AI_MAX_OUTPUT_TOKENS`; raise it in `.env` (a cap, not a charge) or ask for a smaller analysis. |
 | UI: "the script timed out" | The 60-second sandbox limit was hit; ask for a smaller analysis. |
 
 ## Cost / safety notes

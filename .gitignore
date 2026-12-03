@@ -23,3 +23,5 @@ Thumbs.db
 # Node (only present if you install the Vercel CLI locally)
 node_modules/
 package-lock.json
+
+.env*
