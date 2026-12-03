@@ -73,6 +73,8 @@ def test_prep_messages_send_only_the_schema_and_question() -> None:
     assert "revenue by region?" in user
     assert "sample" not in user.lower()
     assert "top values" not in user.lower()
+    # The sandbox only has the CSV; the model must not read a schema file.
+    assert "no schema.json" in user.lower()
 
 
 def test_analysis_messages_include_the_prep_code() -> None:
