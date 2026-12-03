@@ -1,0 +1,57 @@
+{
+    "name": "support_tickets.csv",
+    "encoding": "utf-8",
+    "delimiter": ",",
+    "columns": [
+        {
+            "name": "ticket_id",
+            "type": "string",
+            "nullable": false
+        },
+        {
+            "name": "created_date",
+            "type": "date",
+            "nullable": false
+        },
+        {
+            "name": "channel",
+            "type": "string",
+            "nullable": false
+        },
+        {
+            "name": "priority",
+            "type": "string",
+            "nullable": false
+        },
+        {
+            "name": "category",
+            "type": "string",
+            "nullable": false
+        },
+        {
+            "name": "agent",
+            "type": "string",
+            "nullable": false
+        },
+        {
+            "name": "first_response_minutes",
+            "type": "integer",
+            "nullable": false
+        },
+        {
+            "name": "resolution_hours",
+            "type": "number",
+            "nullable": true
+        },
+        {
+            "name": "satisfaction_score",
+            "type": "integer",
+            "nullable": true
+        },
+        {
+            "name": "status",
+            "type": "string",
+            "nullable": false
+        }
+    ]
+}
