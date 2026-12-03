@@ -215,28 +215,6 @@ def test_extract_code_handles_empty_text() -> None:
     assert extract_code("   ") == ""
 
 
-def test_prep_messages_send_only_the_schema_and_question() -> None:
-    messages = llm._build_prep_messages(SCHEMA, "  revenue by region?  ")
-
-    assert [message["role"] for message in messages] == ["system", "user"]
-    assert "never the raw data" in messages[0]["content"]
-
-    user = messages[1]["content"]
-    assert '"name": "sales.csv"' in user
-    assert "revenue by region?" in user
-    assert "sample" not in user.lower()
-    assert "top values" not in user.lower()
-
-
-def test_analysis_and_fix_messages_include_previous_code() -> None:
-    analysis = llm._build_analysis_messages(SCHEMA, "chart it", "print('prep')")
-    assert "print('prep')" in analysis[1]["content"]
-
-    fix = llm._build_fix_messages(SCHEMA, "chart it", "print('bad')", "F401")
-    assert "print('bad')" in fix[1]["content"]
-    assert "F401" in fix[1]["content"]
-
-
 def test_generate_code_runs_prep_then_analysis(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

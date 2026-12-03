@@ -78,6 +78,10 @@ Convert pandas and numpy values to native Python types before JSON serialization
 
 ## Code Quality
 
+- Keep scripts strictly concise (~25-40 lines total).
+- Do NOT write verbose comments, custom styling/formatting loops, or multi-page reports.
+- Use short helper functions or vectorized pandas operations, and save charts/files directly.
+- Emit only compact summary metrics to stdout.
 - Keep scripts simple, readable and concise.
 - Avoid unnecessary abstractions, excessive comments and duplicated logic.
 - Use only Python standard library, pandas and matplotlib.

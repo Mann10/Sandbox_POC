@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import json
 import logging
 import os
 import re
@@ -16,7 +15,7 @@ from typing import Any
 
 from openai import OpenAI
 
-from .context import system_prompt
+from .prompts import analysis_messages, prep_messages, repair_messages
 from .settings import AI_SETUP_HINT, detect_ai, load_env, tracing_enabled
 
 try:  # LangSmith is optional at runtime; tracing stays off without a key.
@@ -52,13 +51,6 @@ _STRAY_FENCE = re.compile(
 )
 _SCRIPT_SIGNAL = re.compile(
     r"(?m)^\s*(?:import|from|def|class|if|for|while|with|try)\b|\bprint\s*\("
-)
-
-_CONCISENESS_RULES = (
-    "Keep the script strictly concise (~25-40 lines total). "
-    "Do NOT write verbose comments, custom styling/formatting loops, or multi-page reports. "
-    "Use short helper functions or vectorized pandas operations, save charts/files directly, "
-    "and emit only compact summary metrics to stdout."
 )
 
 
@@ -156,80 +148,6 @@ def extract_code(text: str) -> str:
         return text.rstrip() + "\n"
 
     return ""
-
-
-def _build_prep_messages(schema: dict[str, Any], question: str) -> list[dict[str, str]]:
-    """Stage A payload: compact DataFrame normalization & prep (~10-15 lines)."""
-    return [
-        {"role": "system", "content": f"{system_prompt()}\n\n{_CONCISENESS_RULES}"},
-        {
-            "role": "user",
-            "content": (
-                "Dataset schema (JSON):\n"
-                f"{json.dumps(schema, indent=2)}\n\n"
-                "Analysis request:\n"
-                f"{question.strip()}\n\n"
-                "Generate ONLY Part 1 (compact imports, key normalization, and DataFrame prep "
-                "in ~10-15 lines). No charts, Excel formatting, or long prose."
-            ),
-        },
-    ]
-
-
-def _build_analysis_messages(
-    schema: dict[str, Any],
-    question: str,
-    prep_code: str,
-) -> list[dict[str, str]]:
-    """Stage B payload: compact combined script (~25-40 lines total)."""
-    return [
-        {"role": "system", "content": f"{system_prompt()}\n\n{_CONCISENESS_RULES}"},
-        {
-            "role": "user",
-            "content": (
-                "Dataset schema (JSON):\n"
-                f"{json.dumps(schema, indent=2)}\n\n"
-                "Analysis request:\n"
-                f"{question.strip()}\n\n"
-                "Keep Part 1 compact and intact, and add ONLY the minimal analysis, chart/output "
-                "calls, and compact summary print/JSON output so the ENTIRE script stays around "
-                "25-40 lines.\n\n"
-                "Part 1 code:\n"
-                "```python\n"
-                f"{prep_code.strip()}\n"
-                "```"
-            ),
-        },
-    ]
-
-
-def _build_fix_messages(
-    schema: dict[str, Any],
-    question: str,
-    current_code: str,
-    diagnostics: str,
-) -> list[dict[str, str]]:
-    """Targeted repair payload keeping the script short."""
-    return [
-        {"role": "system", "content": f"{system_prompt()}\n\n{_CONCISENESS_RULES}"},
-        {
-            "role": "user",
-            "content": (
-                "Dataset schema (JSON):\n"
-                f"{json.dumps(schema, indent=2)}\n\n"
-                "Original request:\n"
-                f"{question.strip()}\n\n"
-                "Fix ONLY the errors in Diagnostics while keeping the script compact (~25-40 lines). "
-                "Return the complete script.\n\n"
-                "Diagnostics:\n"
-                f"{diagnostics.strip()}\n\n"
-                "Current Python script:\n"
-                "```python\n"
-                f"{current_code.strip()}\n"
-                "```"
-            ),
-        },
-    ]
 
 
 def _client() -> OpenAI:
@@ -464,7 +382,7 @@ def generate_code(
     prep_code = _call_model_once(
         client,
         settings.model,
-        _build_prep_messages(schema, question),
+        prep_messages(schema, question),
         stage="Step 1A: Data Prep",
         max_tokens=max_tokens,
         on_delta=on_delta,
@@ -474,7 +392,7 @@ def generate_code(
     code = _call_model_once(
         client,
         settings.model,
-        _build_analysis_messages(schema, question, prep_code),
+        analysis_messages(schema, question, prep_code),
         stage="Step 1B: Combined Script",
         max_tokens=max_tokens,
         on_delta=on_delta,
@@ -489,7 +407,7 @@ def generate_code(
         repaired = _call_model_once(
             client,
             settings.model,
-            _build_fix_messages(schema, question, code, diagnostics),
+            repair_messages(schema, question, code, diagnostics),
             stage="Step 2: Repair Pass",
             max_tokens=max_tokens,
             on_delta=on_delta,

@@ -29,10 +29,12 @@ sandbox_poc/smoke.py      create → run commands → read/write files → destr
 sandbox_poc/execution.py  execution engine + sandbox-poc-exec CLI
 sandbox_poc/ingestion.py  CSV validation, profiling, transfer check
 sandbox_poc/context.py    persona + skill loader + sandbox-poc-context CLI
+sandbox_poc/prompts.py    per-stage user prompt templates + renderer
 sandbox_poc/llm.py        AI Gateway client, streaming, code extraction
 sandbox_poc/snapshot.py   one-time pandas + matplotlib snapshot builder
 sandbox/requirements.txt  packages baked into the snapshot
 skills/analysis/          guidance the model gets on every call
+prompts/                  per-stage user prompts (prep, analysis, repair)
 examples/                 demo scripts and sample CSVs
 tests/                    offline unit tests
 ```
@@ -371,6 +373,13 @@ The default command prints the exact system prompt that stage 5 will send.
 
 The loader reads `skills/*/SKILL.md` sorted by directory name on every call, so
 editing a skill takes effect on the next run. There is no cache yet.
+
+The per-stage user prompts live in `prompts/*.md` (`prep`, `analysis`, `repair`)
+and are rendered by `sandbox_poc/prompts.py`. Placeholders are `{{schema}}`,
+`{{question}}`, `{{prep_code}}`, `{{current_code}}` and `{{diagnostics}}`;
+they are filled in a single pass so braces in JSON or generated Python are
+never re-expanded. Like skills, these files are read on every call, so edits
+take effect on the next run without touching `llm.py`.
 
 ### 7.3 What the skill covers
 
