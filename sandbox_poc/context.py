@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
 
-from .settings import PROJECT_ROOT, detect_ai, load_env
+from .settings import PROJECT_ROOT, AISettings, detect_ai, load_env
 
 SKILLS_DIR = PROJECT_ROOT / "skills"
 
@@ -70,34 +70,51 @@ def system_prompt() -> str:
     return build_system_prompt()
 
 
-def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sandbox-poc-context",
         description="Preview the system prompt and the skills that feed it.",
     )
-    parser.add_argument("--list", action="store_true", help="list skills and AI settings")
-    parser.add_argument("--no-skills", action="store_true", help="print only the base prompt")
-    args = parser.parse_args(argv)
+    parser.add_argument(
+        "--list", action="store_true", help="list skills and AI settings"
+    )
+    parser.add_argument(
+        "--no-skills", action="store_true", help="print only the base prompt"
+    )
+    return parser
+
+
+def _print_skills(skills: Sequence[Skill]) -> None:
+    print(f"skills directory: {SKILLS_DIR}")
+    if not skills:
+        print("  (none)")
+        return
+    for skill in skills:
+        print(f"  {skill.name:<20} {len(skill.content):>6} chars  {skill.path}")
+
+
+def _print_ai_status(ai: AISettings) -> None:
+    print(f"\nmodel : {ai.model}")
+    print(f"auth  : {ai.auth}")
+    print(f"base  : {ai.base_url}")
+    if not ai.ok:
+        print(
+            "\nSet AI_GATEWAY_API_KEY in .env to enable code generation.",
+            file=sys.stderr,
+        )
+
+
+def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    args = _build_parser().parse_args(argv)
 
     load_env()
     skills = () if args.no_skills else load_skills()
 
     if args.list:
-        print(f"skills directory: {SKILLS_DIR}")
-        if skills:
-            for skill in skills:
-                print(f"  {skill.name:<20} {len(skill.content):>6} chars  {skill.path}")
-        else:
-            print("  (none)")
-
-        ai = detect_ai()
-        print(f"\nmodel : {ai.model}")
-        print(f"auth  : {ai.auth}")
-        print(f"base  : {ai.base_url}")
-        if not ai.ok:
-            print("\nSet AI_GATEWAY_API_KEY in .env to enable code generation.", file=sys.stderr)
+        _print_skills(skills)
+        _print_ai_status(detect_ai())
         return 0
 
     sys.stdout.write(build_system_prompt(skills))

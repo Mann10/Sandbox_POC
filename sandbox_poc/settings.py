@@ -60,6 +60,12 @@ LOG_LEVEL_ENV = "SANDBOX_POC_LOG_LEVEL"
 
 TRACING_ENV_VARS: tuple[str, ...] = ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2")
 
+_TRUTHY_VALUES = {"1", "true", "yes", "on"}
+
+
+def _is_truthy(value: str | None) -> bool:
+    return (value or "").strip().lower() in _TRUTHY_VALUES
+
 
 def tracing_enabled() -> bool:
     """Whether LangSmith tracing is switched on through the environment.
@@ -67,10 +73,13 @@ def tracing_enabled() -> bool:
     The SDK accepts either ``LANGSMITH_TRACING`` or the older
     ``LANGCHAIN_TRACING_V2``; both are treated the same here.
     """
-    return any(
-        (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
-        for name in TRACING_ENV_VARS
-    )
+    return any(_is_truthy(os.environ.get(name)) for name in TRACING_ENV_VARS)
+
+
+def _log_level(name: str) -> int:
+    if name in {"OFF", "NONE", "0", "FALSE"}:
+        return logging.CRITICAL + 1
+    return getattr(logging, name, logging.INFO)
 
 
 def configure_logging() -> None:
@@ -81,10 +90,7 @@ def configure_logging() -> None:
     project logger entirely.
     """
     name = (_env(LOG_LEVEL_ENV) or "INFO").upper()
-    if name in {"OFF", "NONE", "0", "FALSE"}:
-        level = logging.CRITICAL + 1
-    else:
-        level = getattr(logging, name, logging.INFO)
+    level = _log_level(name)
 
     package_logger = logging.getLogger("sandbox_poc")
     if not package_logger.handlers:

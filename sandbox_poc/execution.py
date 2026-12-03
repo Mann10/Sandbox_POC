@@ -11,6 +11,7 @@ Contract used by later stages:
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import secrets
 import sys
@@ -83,6 +84,17 @@ class ExecutionResult:
         return self.exit_code == 0 and not self.timed_out
 
 
+@dataclass(frozen=True)
+class _CommandOutcome:
+    """What the sandbox reported for one command, before artifact collection."""
+
+    stdout: str
+    stderr: str
+    exit_code: int
+    duration_seconds: float
+    timed_out: bool
+
+
 def _decode(data: bytes | None) -> str:
     return data.decode("utf-8", errors="replace") if data else ""
 
@@ -140,6 +152,48 @@ async def _execute(box: Sandbox, limits: ExecutionLimits) -> CompletedCommand | 
         return None
 
 
+def _looks_like_timeout(
+    returncode: int, duration_seconds: float, limit_seconds: float
+) -> bool:
+    return returncode in (-9, 137) and duration_seconds >= limit_seconds * 0.9
+
+
+def _interpret_completed(
+    completed: CompletedCommand,
+    limits: ExecutionLimits,
+    duration_seconds: float,
+) -> _CommandOutcome:
+    returncode = completed.returncode
+    timed_out = _looks_like_timeout(
+        returncode, duration_seconds, limits.timeout_seconds
+    )
+    return _CommandOutcome(
+        stdout=_decode(completed.stdout),
+        stderr=_decode(completed.stderr),
+        exit_code=TIMEOUT_EXIT_CODE if timed_out else returncode,
+        duration_seconds=duration_seconds,
+        timed_out=timed_out,
+    )
+
+
+async def _run_script(box: Sandbox, limits: ExecutionLimits) -> _CommandOutcome:
+    started = time.perf_counter()
+    completed = await _execute(box, limits)
+    duration = time.perf_counter() - started
+
+    if completed is None:
+        return _CommandOutcome(
+            stdout="",
+            stderr=(
+                f"[engine] execution timed out after {limits.timeout_seconds:g}s\n"
+            ),
+            exit_code=TIMEOUT_EXIT_CODE,
+            duration_seconds=duration,
+            timed_out=True,
+        )
+    return _interpret_completed(completed, limits, duration)
+
+
 async def _collect_artifacts(
     box: Sandbox, max_bytes: int, max_files: int = 100
 ) -> tuple[dict[str, bytes], list[str]]:
@@ -168,6 +222,13 @@ async def _collect_artifacts(
     return artifacts, notes
 
 
+def _artifact_path(name: str, root: Path) -> Path:
+    relative = Path(name)
+    if relative.is_absolute() or any(part == ".." for part in relative.parts):
+        raise ValueError(f"artifact name escapes the output directory: {name!r}")
+    return root / relative
+
+
 def write_artifacts(
     artifacts: Mapping[str, bytes], directory: str | Path
 ) -> list[Path]:
@@ -179,14 +240,29 @@ def write_artifacts(
     root = Path(directory)
     written: list[Path] = []
     for name, data in artifacts.items():
-        relative = Path(name)
-        if relative.is_absolute() or any(part == ".." for part in relative.parts):
-            raise ValueError(f"artifact name escapes the output directory: {name!r}")
-        target = root / relative
+        target = _artifact_path(name, root)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         written.append(target)
     return written
+
+
+def _timeout_notes(limits: ExecutionLimits) -> list[str]:
+    return [
+        f"execution timed out after {limits.timeout_seconds:g}s",
+        "artifacts skipped because the execution timed out",
+    ]
+
+
+async def _destroy(box: Sandbox) -> list[str]:
+    """Destroy the sandbox, returning a note instead of masking the result."""
+    try:
+        await box.destroy(delete_orphan_snapshots=True)
+    except Exception as exc:  # noqa: BLE001 - cleanup must not hide the result
+        return [
+            (f"cleanup failed, delete {box.name} manually: {type(exc).__name__}: {exc}")
+        ]
+    return []
 
 
 async def run_python(
@@ -217,11 +293,7 @@ async def run_python(
     )
     _stage(on_stage, f"Sandbox {box.name} ready")
 
-    stdout = ""
-    stderr = ""
-    exit_code = TIMEOUT_EXIT_CODE
-    duration = 0.0
-    timed_out = False
+    outcome = _CommandOutcome("", "", TIMEOUT_EXIT_CODE, 0.0, False)
     artifacts: dict[str, bytes] = {}
     notes: list[str] = []
 
@@ -229,27 +301,10 @@ async def run_python(
         _stage(on_stage, "Uploading the script and dataset")
         await _prepare(box, script, inputs)
         _stage(on_stage, "Running the analysis")
-        started = time.perf_counter()
-        completed = await _execute(box, limits)
-        duration = time.perf_counter() - started
+        outcome = await _run_script(box, limits)
 
-        if completed is None:
-            timed_out = True
-            stderr = f"[engine] execution timed out after {limits.timeout_seconds:g}s\n"
-        else:
-            returncode = completed.returncode
-            stdout = _decode(completed.stdout)
-            stderr = _decode(completed.stderr)
-            exit_code = returncode
-            timed_out = (
-                returncode in (-9, 137) and duration >= limits.timeout_seconds * 0.9
-            )
-            if timed_out:
-                exit_code = TIMEOUT_EXIT_CODE
-                notes.append(f"execution timed out after {limits.timeout_seconds:g}s")
-
-        if timed_out:
-            notes.append("artifacts skipped because the execution timed out")
+        if outcome.timed_out:
+            notes.extend(_timeout_notes(limits))
         else:
             _stage(on_stage, "Collecting artifacts")
             artifacts, skipped = await _collect_artifacts(
@@ -258,20 +313,15 @@ async def run_python(
             notes.extend(skipped)
     finally:
         _stage(on_stage, "Destroying the sandbox")
-        try:
-            await box.destroy(delete_orphan_snapshots=True)
-        except Exception as exc:  # noqa: BLE001 - cleanup must not hide the result
-            notes.append(
-                f"cleanup failed, delete {box.name} manually: {type(exc).__name__}: {exc}"
-            )
+        notes.extend(await _destroy(box))
 
     return ExecutionResult(
         sandbox_name=box.name,
-        stdout=stdout,
-        stderr=_append_engine_notes(stderr, notes),
-        exit_code=exit_code,
-        duration_seconds=duration,
-        timed_out=timed_out,
+        stdout=outcome.stdout,
+        stderr=_append_engine_notes(outcome.stderr, notes),
+        exit_code=outcome.exit_code,
+        duration_seconds=outcome.duration_seconds,
+        timed_out=outcome.timed_out,
         artifacts=artifacts,
     )
 
@@ -300,9 +350,7 @@ async def _create_sandbox(
         ) from exc
 
 
-def main(argv: list[str] | None = None) -> int:
-    import argparse
-
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sandbox-poc-exec",
         description="Run a Python script in a Vercel Sandbox and download its artifacts.",
@@ -332,25 +380,54 @@ def main(argv: list[str] | None = None) -> int:
         "--snapshot",
         help="snapshot ID with pandas/matplotlib (default: SANDBOX_SNAPSHOT_ID)",
     )
-    args = parser.parse_args(argv)
+    return parser
 
+
+def _read_inputs(paths: list[str]) -> dict[str, bytes]:
+    inputs: dict[str, bytes] = {}
+    for raw in paths:
+        path = Path(raw)
+        if not path.is_file():
+            raise ExecutionError(f"input is not a file: {path}")
+        if path.name in inputs:
+            raise ExecutionError(f"duplicate input file name: {path.name}")
+        inputs[path.name] = path.read_bytes()
+    return inputs
+
+
+def _print_result(result: ExecutionResult, output_dir: Path) -> None:
+    if result.stdout:
+        sys.stdout.write(result.stdout)
+        if not result.stdout.endswith("\n"):
+            print()
+    if result.stderr:
+        sys.stderr.write(result.stderr)
+        if not result.stderr.endswith("\n"):
+            print(file=sys.stderr)
+
+    if result.artifacts:
+        write_artifacts(result.artifacts, output_dir)
+
+    print(f"sandbox : {result.sandbox_name}")
+    print(f"exit    : {result.exit_code}{' (timed out)' if result.timed_out else ''}")
+    print(f"duration: {result.duration_seconds:.2f}s")
+    print(f"artifacts: {len(result.artifacts)} file(s) -> {output_dir}")
+
+
+def _run(args: argparse.Namespace) -> int:
     try:
         script = args.script.read_text(encoding="utf-8")
     except OSError as exc:
         print(f"cannot read script: {exc}", file=sys.stderr)
         return 2
 
-    inputs: dict[str, bytes] = {}
     try:
-        for raw in args.input:
-            path = Path(raw)
-            if not path.is_file():
-                raise ExecutionError(f"input is not a file: {path}")
-            if path.name in inputs:
-                raise ExecutionError(f"duplicate input file name: {path.name}")
-            inputs[path.name] = path.read_bytes()
+        inputs = _read_inputs(args.input)
     except OSError as exc:
         print(f"cannot read input: {exc}", file=sys.stderr)
+        return 2
+    except ExecutionError as exc:
+        print(f"execution failed: {exc}", file=sys.stderr)
         return 2
 
     try:
@@ -372,26 +449,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"execution failed: {exc}", file=sys.stderr)
         return 2
 
-    if result.stdout:
-        sys.stdout.write(result.stdout)
-        if not result.stdout.endswith("\n"):
-            print()
-    if result.stderr:
-        sys.stderr.write(result.stderr)
-        if not result.stderr.endswith("\n"):
-            print(file=sys.stderr)
-
-    if result.artifacts:
-        write_artifacts(result.artifacts, args.out)
-
-    print(f"sandbox : {result.sandbox_name}")
-    print(f"exit    : {result.exit_code}{' (timed out)' if result.timed_out else ''}")
-    print(f"duration: {result.duration_seconds:.2f}s")
-    print(f"artifacts: {len(result.artifacts)} file(s) -> {args.out}")
-
+    _print_result(result, args.out)
     if result.ok:
         return 0
     return TIMEOUT_EXIT_CODE if result.timed_out else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    return _run(args)
 
 
 if __name__ == "__main__":

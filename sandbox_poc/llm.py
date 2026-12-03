@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import textwrap
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from openai import OpenAI
@@ -150,6 +151,19 @@ def extract_code(text: str) -> str:
     return ""
 
 
+def _trace_client(client: OpenAI) -> OpenAI:
+    """Wrap the client with LangSmith when tracing is enabled and available."""
+    if wrap_openai is None or not tracing_enabled():
+        return client
+    try:
+        # Logs each completion (prompt, streamed output, usage) under the
+        # current traceable run so every stage nests under generate_code.
+        return wrap_openai(client)
+    except Exception as exc:  # noqa: BLE001 - tracing must never break generation
+        logger.warning("LangSmith could not wrap the client; tracing disabled: %s", exc)
+        return client
+
+
 def _client() -> OpenAI:
     settings = detect_ai()
     token = settings.api_key or os.environ.get("VERCEL_OIDC_TOKEN", "").strip()
@@ -161,15 +175,7 @@ def _client() -> OpenAI:
         timeout=120.0,
         max_retries=0,
     )
-    if wrap_openai is None or not tracing_enabled():
-        return client
-    try:
-        # Logs each completion (prompt, streamed output, usage) under the
-        # current traceable run so every stage nests under generate_code.
-        return wrap_openai(client)
-    except Exception as exc:  # noqa: BLE001 - tracing must never break generation
-        logger.warning("LangSmith could not wrap the client; tracing disabled: %s", exc)
-        return client
+    return _trace_client(client)
 
 
 def _run_cmd(args: list[str], cwd: str) -> tuple[int, str]:
@@ -190,6 +196,20 @@ def _run_cmd(args: list[str], cwd: str) -> tuple[int, str]:
     return proc.returncode, combined
 
 
+def _ruff_fix(ruff_bin: str, target: str, cwd: str, rule_set: str) -> None:
+    _run_cmd([ruff_bin, "check", "--fix", "--select", rule_set, target], cwd)
+    _run_cmd([ruff_bin, "format", target], cwd)
+
+
+def _ruff_diagnostics(ruff_bin: str, target: str, cwd: str, rule_set: str) -> str:
+    returncode, output = _run_cmd(
+        [ruff_bin, "check", "--select", rule_set, target], cwd
+    )
+    if returncode != 0 and output:
+        return f"[ruff]\n{output}"
+    return ""
+
+
 def _run_deterministic_checks(code: str) -> tuple[str, str]:
     """Apply safe ruff fixes and return only runtime-relevant issues.
 
@@ -208,15 +228,10 @@ def _run_deterministic_checks(code: str) -> tuple[str, str]:
 
         ruff_bin = shutil.which("ruff")
         if ruff_bin:
-            _run_cmd(
-                [ruff_bin, "check", "--fix", "--select", rule_set, target], tmp_dir
-            )
-            _run_cmd([ruff_bin, "format", target], tmp_dir)
-            rc_check, out_check = _run_cmd(
-                [ruff_bin, "check", "--select", rule_set, target], tmp_dir
-            )
-            if rc_check != 0 and out_check:
-                issues.append(f"[ruff]\n{out_check}")
+            _ruff_fix(ruff_bin, target, tmp_dir, rule_set)
+            diagnostics = _ruff_diagnostics(ruff_bin, target, tmp_dir, rule_set)
+            if diagnostics:
+                issues.append(diagnostics)
         else:
             logger.warning("ruff not found on PATH; skipping checks.")
 
@@ -231,16 +246,12 @@ def _emit_stage(on_delta: Callable[[str], None] | None, stage: str) -> None:
         on_delta(f"\n# === {stage} ===\n")
 
 
-def _call_model_once(
-    client: OpenAI,
+def _log_request(
+    stage: str,
     model: str,
     messages: list[dict[str, str]],
-    *,
-    stage: str,
     max_tokens: int,
-    on_delta: Callable[[str], None] | None = None,
-) -> str:
-    """Execute a single streaming completion and extract valid Python code."""
+) -> None:
     input_chars = sum(len(message["content"]) for message in messages)
     logger.info(
         "AI request | %s | model=%s | messages=%d | input_chars=%d | "
@@ -260,6 +271,22 @@ def _call_model_once(
             content,
         )
 
+
+@dataclass(frozen=True)
+class _StreamResult:
+    raw: str
+    finish_reason: str | None
+    usage: object | None
+
+
+def _stream_completion(
+    client: OpenAI,
+    model: str,
+    messages: list[dict[str, str]],
+    *,
+    max_tokens: int,
+    on_delta: Callable[[str], None] | None,
+) -> _StreamResult:
     try:
         stream = client.chat.completions.create(
             model=model,
@@ -301,64 +328,181 @@ def _call_model_once(
     except Exception as exc:
         raise LLMError(f"AI Gateway request failed: {exc}") from exc
 
-    raw = "".join(parts)
+    return _StreamResult(
+        raw="".join(parts),
+        finish_reason=finish_reason,
+        usage=usage,
+    )
+
+
+def _log_response(stage: str, result: _StreamResult) -> None:
     logger.info(
         "AI response | %s | finish_reason=%s | output_chars=%d",
         stage,
-        finish_reason,
-        len(raw),
+        result.finish_reason,
+        len(result.raw),
     )
     logger.info(
         "--- RAW RESPONSE (%d chars) ---\n%s\n--- END RAW RESPONSE ---",
-        len(raw),
-        raw,
+        len(result.raw),
+        result.raw,
     )
 
-    if usage:
-        details = getattr(usage, "completion_tokens_details", None)
+    if result.usage:
+        details = getattr(result.usage, "completion_tokens_details", None)
         reasoning = getattr(details, "reasoning_tokens", None) if details else None
         logger.info(
             "AI token usage | %s | input=%s | output=%s | total=%s | reasoning=%s",
             stage,
-            usage.prompt_tokens,
-            usage.completion_tokens,
-            usage.total_tokens,
+            result.usage.prompt_tokens,
+            result.usage.completion_tokens,
+            result.usage.total_tokens,
             reasoning,
         )
     else:
         logger.warning("AI Gateway did not return token usage for %s.", stage)
 
-    if finish_reason == "length":
+
+def _ensure_complete(
+    stage: str,
+    model: str,
+    result: _StreamResult,
+    max_tokens: int,
+) -> None:
+    if result.finish_reason == "length":
         logger.error(
             "Truncated at length | %s | model=%s | completion_tokens=%s | total_tokens=%s",
             stage,
             model,
-            getattr(usage, "completion_tokens", None),
-            getattr(usage, "total_tokens", None),
+            getattr(result.usage, "completion_tokens", None),
+            getattr(result.usage, "total_tokens", None),
         )
         raise LLMError(
             f"Generation was truncated during {stage}: the model hit the output "
             f"token limit (max_tokens={max_tokens}). Raise AI_MAX_OUTPUT_TOKENS in .env."
         )
 
-    if finish_reason != "stop":
+    if result.finish_reason != "stop":
         raise LLMError(
             f"Generation stopped early during {stage} "
-            f"(finish_reason={finish_reason!r}). The response was not complete."
+            f"(finish_reason={result.finish_reason!r}). The response was not complete."
         )
 
+
+def _extract_or_raise(raw: str, stage: str) -> str:
     code = extract_code(raw)
+    if code.strip():
+        logger.info("AI extracted code | %s | code_chars=%d", stage, len(code))
+        return code
 
-    if not code.strip():
-        preview = raw.strip()
-        if len(preview) > 1200:
-            preview = preview[:1200] + "\n..."
-        raise LLMError(
-            "The model did not return a usable Python script. "
-            f"Response:\n\n{preview or '(empty response)'}"
+    preview = raw.strip()
+    if len(preview) > 1200:
+        preview = preview[:1200] + "\n..."
+    raise LLMError(
+        "The model did not return a usable Python script. "
+        f"Response:\n\n{preview or '(empty response)'}"
+    )
+
+
+def _call_model_once(
+    client: OpenAI,
+    model: str,
+    messages: list[dict[str, str]],
+    *,
+    stage: str,
+    max_tokens: int,
+    on_delta: Callable[[str], None] | None = None,
+) -> str:
+    """Execute a single streaming completion and extract valid Python code."""
+    _log_request(stage, model, messages, max_tokens)
+    result = _stream_completion(
+        client,
+        model,
+        messages,
+        max_tokens=max_tokens,
+        on_delta=on_delta,
+    )
+    _log_response(stage, result)
+    _ensure_complete(stage, model, result, max_tokens)
+    return _extract_or_raise(result.raw, stage)
+
+
+def _max_output_tokens() -> int:
+    return int(os.environ.get("AI_MAX_OUTPUT_TOKENS", "32000"))
+
+
+def _generate_prep(
+    client: OpenAI,
+    model: str,
+    schema: dict[str, Any],
+    question: str,
+    max_tokens: int,
+    on_delta: Callable[[str], None] | None,
+) -> str:
+    stage = "Step 1A: Data Prep"
+    _emit_stage(on_delta, stage)
+    return _call_model_once(
+        client,
+        model,
+        prep_messages(schema, question),
+        stage=stage,
+        max_tokens=max_tokens,
+        on_delta=on_delta,
+    )
+
+
+def _generate_analysis(
+    client: OpenAI,
+    model: str,
+    schema: dict[str, Any],
+    question: str,
+    prep_code: str,
+    max_tokens: int,
+    on_delta: Callable[[str], None] | None,
+) -> str:
+    stage = "Step 1B: Combined Script"
+    _emit_stage(on_delta, stage)
+    return _call_model_once(
+        client,
+        model,
+        analysis_messages(schema, question, prep_code),
+        stage=stage,
+        max_tokens=max_tokens,
+        on_delta=on_delta,
+    )
+
+
+def _repair_if_needed(
+    client: OpenAI,
+    model: str,
+    schema: dict[str, Any],
+    question: str,
+    code: str,
+    max_tokens: int,
+    on_delta: Callable[[str], None] | None,
+) -> str:
+    code, diagnostics = _run_deterministic_checks(code)
+    if not diagnostics:
+        return code
+
+    logger.info("Deterministic checks reported:\n%s", diagnostics)
+    logger.info("Running single repair pass for remaining diagnostics.")
+    stage = "Step 2: Repair Pass"
+    _emit_stage(on_delta, stage)
+    repaired = _call_model_once(
+        client,
+        model,
+        repair_messages(schema, question, code, diagnostics),
+        stage=stage,
+        max_tokens=max_tokens,
+        on_delta=on_delta,
+    )
+    code, remaining_diagnostics = _run_deterministic_checks(repaired)
+    if remaining_diagnostics:
+        logger.warning(
+            "Diagnostics still remaining after single repair pass:\n%s",
+            remaining_diagnostics,
         )
-
-    logger.info("AI extracted code | %s | code_chars=%d", stage, len(code))
     return code
 
 
@@ -376,47 +520,31 @@ def generate_code(
     load_env()
     settings = detect_ai()
     client = _client()
-    max_tokens = int(os.environ.get("AI_MAX_OUTPUT_TOKENS", "32000"))
+    max_tokens = _max_output_tokens()
 
-    _emit_stage(on_delta, "Step 1A: Data Prep")
-    prep_code = _call_model_once(
+    prep_code = _generate_prep(
         client,
         settings.model,
-        prep_messages(schema, question),
-        stage="Step 1A: Data Prep",
-        max_tokens=max_tokens,
-        on_delta=on_delta,
+        schema,
+        question,
+        max_tokens,
+        on_delta,
     )
-
-    _emit_stage(on_delta, "Step 1B: Combined Script")
-    code = _call_model_once(
+    code = _generate_analysis(
         client,
         settings.model,
-        analysis_messages(schema, question, prep_code),
-        stage="Step 1B: Combined Script",
-        max_tokens=max_tokens,
-        on_delta=on_delta,
+        schema,
+        question,
+        prep_code,
+        max_tokens,
+        on_delta,
     )
-
-    code, diagnostics = _run_deterministic_checks(code)
-
-    if diagnostics:
-        logger.info("Deterministic checks reported:\n%s", diagnostics)
-        logger.info("Running single repair pass for remaining diagnostics.")
-        _emit_stage(on_delta, "Step 2: Repair Pass")
-        repaired = _call_model_once(
-            client,
-            settings.model,
-            repair_messages(schema, question, code, diagnostics),
-            stage="Step 2: Repair Pass",
-            max_tokens=max_tokens,
-            on_delta=on_delta,
-        )
-        code, remaining_diagnostics = _run_deterministic_checks(repaired)
-        if remaining_diagnostics:
-            logger.warning(
-                "Diagnostics still remaining after single repair pass:\n%s",
-                remaining_diagnostics,
-            )
-
-    return code
+    return _repair_if_needed(
+        client,
+        settings.model,
+        schema,
+        question,
+        code,
+        max_tokens,
+        on_delta,
+    )

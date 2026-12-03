@@ -29,7 +29,17 @@ async def _exercise(box: Sandbox) -> None:
     checks: list[tuple[str, str, list[str]]] = [
         ("kernel", "uname", ["-a"]),
         ("os", "sh", ["-lc", "head -n 2 /etc/os-release"]),
-        ("python", "python3", ["-c", "import platform, sys; print(sys.version.split()[0], platform.machine())"]),
+        (
+            "python",
+            "python3",
+            [
+                "-c",
+                (
+                    "import platform, sys; "
+                    "print(sys.version.split()[0], platform.machine())"
+                ),
+            ],
+        ),
         ("user", "id", ["-un"]),
         ("cwd", "pwd", []),
     ]
@@ -39,11 +49,52 @@ async def _exercise(box: Sandbox) -> None:
         )
         print(f"{label:>7}: {result.stdout.decode().strip()}")
 
-    await box.fs.write_text(NOTE_FILE, "written from the host via the Sandbox file API\n")
+    await box.fs.write_text(
+        NOTE_FILE, "written from the host via the Sandbox file API\n"
+    )
     print(f"{'file':>7}: wrote {NOTE_FILE} with box.fs.write_text()")
 
     result = await box.run_command("cat", [NOTE_FILE], capture_output=True, check=True)
     print(f"{'file':>7}: sandbox reads back {result.stdout.decode().strip()!r}")
+
+
+def _print_sandbox(box: Sandbox) -> None:
+    _section("sandbox")
+    print(f"   name: {box.name}")
+    print(f" status: {box.status}")
+    print(f"  image: {box.image}")
+    print(f" region: {box.region}")
+    print(f"   size: {box.vcpus} vCPU / {box.memory} MB / cwd {box.cwd}")
+
+
+async def _run_exercise(box: Sandbox) -> int:
+    try:
+        _section("commands")
+        await _exercise(box)
+    except Exception as exc:  # noqa: BLE001 - still clean up below
+        print(f"\nSmoke test failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+async def _cleanup(box: Sandbox, *, keep: bool) -> bool:
+    if keep:
+        print(f"--keep set, leaving sandbox {box.name} running.")
+        print(f"  inspect: npx sandbox@latest connect {box.name}")
+        print(f"  delete : npx sandbox@latest remove {box.name}")
+        return True
+
+    try:
+        await box.destroy(delete_orphan_snapshots=True)
+        print(f"destroyed sandbox {box.name}")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"cleanup failed for {box.name}: {type(exc).__name__}: {exc}\n"
+            f"delete it manually: npx sandbox@latest remove {box.name}",
+            file=sys.stderr,
+        )
+        return False
 
 
 async def run(name: str, *, keep: bool) -> int:
@@ -58,44 +109,19 @@ async def run(name: str, *, keep: bool) -> int:
         execution_time_limit=timedelta(minutes=5),
         tags={"purpose": "poc-smoke-test"},
     )
+    _print_sandbox(box)
 
-    _section("sandbox")
-    print(f"   name: {box.name}")
-    print(f" status: {box.status}")
-    print(f"  image: {box.image}")
-    print(f" region: {box.region}")
-    print(f"   size: {box.vcpus} vCPU / {box.memory} MB / cwd {box.cwd}")
+    exit_code = await _run_exercise(box)
 
-    exit_code = 0
-    try:
-        _section("commands")
-        await _exercise(box)
-    except Exception as exc:  # noqa: BLE001 - still clean up below
+    _section("cleanup")
+    if not await _cleanup(box, keep=keep):
         exit_code = 1
-        print(f"\nSmoke test failed: {type(exc).__name__}: {exc}", file=sys.stderr)
-    finally:
-        _section("cleanup")
-        if keep:
-            print(f"--keep set, leaving sandbox {box.name} running.")
-            print(f"  inspect: npx sandbox@latest connect {box.name}")
-            print(f"  delete : npx sandbox@latest remove {box.name}")
-        else:
-            try:
-                await box.destroy(delete_orphan_snapshots=True)
-                print(f"destroyed sandbox {box.name}")
-            except Exception as exc:  # noqa: BLE001
-                exit_code = 1
-                print(
-                    f"cleanup failed for {box.name}: {type(exc).__name__}: {exc}\n"
-                    f"delete it manually: npx sandbox@latest remove {box.name}",
-                    file=sys.stderr,
-                )
-        print(f"elapsed: {time.perf_counter() - started:.1f}s")
+    print(f"elapsed: {time.perf_counter() - started:.1f}s")
 
     return exit_code
 
 
-def main(argv: list[str] | None = None) -> int:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sandbox-poc-smoke",
         description="Create a Vercel Sandbox, run commands in it, then destroy it.",
@@ -106,7 +132,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="do not destroy the sandbox when the script exits",
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
 
     name = args.name or f"poc-{secrets.token_hex(3)}"
     try:
@@ -115,7 +145,10 @@ def main(argv: list[str] | None = None) -> int:
         print("\ninterrupted", file=sys.stderr)
         return 130
     except SandboxError as exc:
-        print(f"Sandbox error: {type(exc).__name__}: {exc}\n\n{SETUP_HINT}", file=sys.stderr)
+        print(
+            f"Sandbox error: {type(exc).__name__}: {exc}\n\n{SETUP_HINT}",
+            file=sys.stderr,
+        )
         return 1
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)

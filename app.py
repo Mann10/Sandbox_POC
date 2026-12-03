@@ -16,6 +16,7 @@ import hashlib
 import json
 import mimetypes
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ from sandbox_poc.settings import (
     AI_SETUP_HINT,
     PROJECT_ROOT,
     SNAPSHOT_ENV,
+    AISettings,
     configure_logging,
     detect_ai,
     detect_auth,
@@ -61,6 +63,12 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}
 PREVIEW_CHARS = 20_000
 
 
+@dataclass(frozen=True)
+class _SidebarState:
+    dataset: Dataset | None
+    ai: AISettings
+
+
 def _schema_rows(dataset: Dataset) -> list[dict[str, object]]:
     schema = dataset.schema()
     return [
@@ -74,12 +82,40 @@ def _schema_rows(dataset: Dataset) -> list[dict[str, object]]:
     ]
 
 
+def _clear_dataset() -> None:
+    st.session_state.dataset = None
+    st.session_state.dataset_error = None
+    st.session_state.dataset_key = None
+
+
+def _set_dataset_error(message: str, key: str) -> None:
+    st.session_state.dataset = None
+    st.session_state.dataset_error = message
+    st.session_state.dataset_key = key
+
+
+def _remember_dataset(dataset: Dataset, key: str) -> None:
+    st.session_state.dataset = dataset
+    st.session_state.dataset_error = None
+    st.session_state.dataset_key = key
+
+
+def _parse_declared_schema(
+    schema_bytes: bytes,
+) -> tuple[dict[str, object] | None, str | None]:
+    try:
+        parsed = json.loads(schema_bytes.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, f"Schema JSON is not valid: {exc}"
+    if not isinstance(parsed, dict):
+        return None, "Schema JSON must be an object with a 'columns' list."
+    return parsed, None
+
+
 def _sync_dataset(csv_file: Any, schema_file: Any) -> Dataset | None:
     """Ingest the uploads once per distinct pair and keep the result in session."""
     if csv_file is None:
-        st.session_state.dataset = None
-        st.session_state.dataset_error = None
-        st.session_state.dataset_key = None
+        _clear_dataset()
         return None
 
     data = csv_file.getvalue()
@@ -91,36 +127,21 @@ def _sync_dataset(csv_file: Any, schema_file: Any) -> Dataset | None:
     # New data means a new conversation: old results describe old columns.
     st.session_state.turns = []
 
-    declared: dict[str, object] | None = None
+    declared = None
     if schema_file is not None:
-        try:
-            parsed = json.loads(schema_bytes.decode("utf-8-sig"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            st.session_state.dataset = None
-            st.session_state.dataset_error = f"Schema JSON is not valid: {exc}"
-            st.session_state.dataset_key = key
+        declared, error = _parse_declared_schema(schema_bytes)
+        if error:
+            _set_dataset_error(error, key)
             return None
-        if not isinstance(parsed, dict):
-            st.session_state.dataset = None
-            st.session_state.dataset_error = (
-                "Schema JSON must be an object with a 'columns' list."
-            )
-            st.session_state.dataset_key = key
-            return None
-        declared = parsed
 
     try:
         with st.spinner("Profiling the CSV..."):
             dataset = ingest_csv(csv_file.name, data, schema=declared)
     except DatasetError as exc:
-        st.session_state.dataset = None
-        st.session_state.dataset_error = str(exc)
-        st.session_state.dataset_key = key
+        _set_dataset_error(str(exc), key)
         return None
 
-    st.session_state.dataset = dataset
-    st.session_state.dataset_error = None
-    st.session_state.dataset_key = key
+    _remember_dataset(dataset, key)
     return dataset
 
 
@@ -135,6 +156,23 @@ def _failure_reason(result: ExecutionResult) -> str:
     return f"the script exited with code {result.exit_code}."
 
 
+def _truncate_for_preview(text: str) -> str:
+    if len(text) <= PREVIEW_CHARS:
+        return text
+    st.caption(
+        f"Previewing the first {PREVIEW_CHARS:,} of {len(text):,} characters. "
+        "Download for the full file."
+    )
+    return text[:PREVIEW_CHARS] + "\n..."
+
+
+def _render_json_artifact(data: bytes) -> None:
+    try:
+        st.json(json.loads(data.decode("utf-8")))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        st.code(data.decode("utf-8", errors="replace"), language="json")
+
+
 def _render_artifact(name: str, data: bytes, *, key_prefix: str) -> None:
     suffix = Path(name).suffix.lower()
     mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
@@ -142,28 +180,14 @@ def _render_artifact(name: str, data: bytes, *, key_prefix: str) -> None:
     if suffix in IMAGE_SUFFIXES:
         st.image(data, caption=name)
     elif suffix == ".json":
-        try:
-            st.json(json.loads(data.decode("utf-8")))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            st.code(data.decode("utf-8", errors="replace"), language="json")
+        _render_json_artifact(data)
     elif suffix == ".md":
-        text = data.decode("utf-8", errors="replace")
-        if len(text) > PREVIEW_CHARS:
-            st.caption(
-                f"Previewing the first {PREVIEW_CHARS:,} of {len(text):,} characters. "
-                "Download for the full file."
-            )
-            text = text[:PREVIEW_CHARS] + "\n..."
-        st.markdown(text)
+        st.markdown(_truncate_for_preview(data.decode("utf-8", errors="replace")))
     elif suffix in TEXT_SUFFIXES:
-        text = data.decode("utf-8", errors="replace")
-        if len(text) > PREVIEW_CHARS:
-            st.caption(
-                f"Previewing the first {PREVIEW_CHARS:,} of {len(text):,} characters. "
-                "Download for the full file."
-            )
-            text = text[:PREVIEW_CHARS] + "\n..."
-        st.code(text, language="text")
+        st.code(
+            _truncate_for_preview(data.decode("utf-8", errors="replace")),
+            language="text",
+        )
     else:
         st.caption(f"{len(data):,} bytes")
 
@@ -186,6 +210,26 @@ def _save_artifacts(result: ExecutionResult, turn_index: int) -> str | None:
     return str(run_dir)
 
 
+def _render_stream(label: str, text: str, *, expanded: bool) -> None:
+    if text.strip():
+        with st.expander(label, expanded=expanded):
+            st.code(text.rstrip(), language="text")
+
+
+def _render_artifacts(
+    result: ExecutionResult, *, key_prefix: str, saved_dir: str | None
+) -> None:
+    if not result.artifacts:
+        st.caption("No files were written to /vercel/output.")
+        return
+
+    st.markdown("**Artifacts**")
+    if saved_dir:
+        st.caption(f"Saved to `{saved_dir}`")
+    for name, data in sorted(result.artifacts.items()):
+        _render_artifact(name, data, key_prefix=key_prefix)
+
+
 def _render_result(
     result: ExecutionResult, *, key_prefix: str, saved_dir: str | None = None
 ) -> None:
@@ -195,22 +239,32 @@ def _render_result(
             + (" · timed out" if result.timed_out else "")
         )
 
-    if result.stdout.strip():
-        with st.expander("Sandbox output", expanded=result.ok):
-            st.code(result.stdout.rstrip(), language="text")
+    _render_stream("Sandbox output", result.stdout, expanded=result.ok)
+    _render_stream("Sandbox stderr", result.stderr, expanded=not result.ok)
+    _render_artifacts(result, key_prefix=key_prefix, saved_dir=saved_dir)
 
-    if result.stderr.strip():
-        with st.expander("Sandbox stderr", expanded=not result.ok):
-            st.code(result.stderr.rstrip(), language="text")
 
-    if result.artifacts:
-        st.markdown("**Artifacts**")
-        if saved_dir:
-            st.caption(f"Saved to `{saved_dir}`")
-        for name, data in sorted(result.artifacts.items()):
-            _render_artifact(name, data, key_prefix=key_prefix)
-    else:
-        st.caption("No files were written to /vercel/output.")
+def _render_turn_code(turn: dict[str, Any], index: int) -> None:
+    if not turn.get("code"):
+        return
+    with st.expander("Generated Python", expanded=False):
+        st.code(turn["code"], language="python")
+        st.download_button(
+            "Download script",
+            data=turn["code"],
+            file_name=f"analysis_{index}.py",
+            mime="text/x-python",
+            key=f"download-code-{index}",
+        )
+
+
+def _render_turn_progress(turn: dict[str, Any], result: ExecutionResult) -> None:
+    if not turn.get("stages"):
+        return
+    with st.expander("Sandbox progress", expanded=False):
+        for stage in turn["stages"]:
+            st.write(f"- {stage}")
+        st.caption(f"Sandbox: `{result.sandbox_name}`")
 
 
 def _render_turn(index: int, turn: dict[str, Any]) -> None:
@@ -218,16 +272,7 @@ def _render_turn(index: int, turn: dict[str, Any]) -> None:
         st.markdown(turn["question"])
 
     with st.chat_message("assistant"):
-        if turn.get("code"):
-            with st.expander("Generated Python", expanded=False):
-                st.code(turn["code"], language="python")
-                st.download_button(
-                    "Download script",
-                    data=turn["code"],
-                    file_name=f"analysis_{index}.py",
-                    mime="text/x-python",
-                    key=f"download-code-{index}",
-                )
+        _render_turn_code(turn, index)
 
         if turn.get("engine_error"):
             st.error(f"The analysis failed. Reason: {turn['engine_error']}")
@@ -238,11 +283,7 @@ def _render_turn(index: int, turn: dict[str, Any]) -> None:
             st.info("No result was recorded for this request.")
             return
 
-        if turn.get("stages"):
-            with st.expander("Sandbox progress", expanded=False):
-                for stage in turn["stages"]:
-                    st.write(f"- {stage}")
-                st.caption(f"Sandbox: `{result.sandbox_name}`")
+        _render_turn_progress(turn, result)
 
         if result.ok:
             st.success(f"Analysis complete in {result.duration_seconds:.1f}s.")
@@ -256,11 +297,13 @@ def _render_turn(index: int, turn: dict[str, Any]) -> None:
         )
 
 
-def main() -> None:
+def _configure_page() -> None:
     st.set_page_config(page_title="Sandbox Analyst", page_icon="🧪", layout="wide")
     load_env()
     configure_logging()
 
+
+def _init_session_state() -> None:
     for name, default in (
         ("turns", []),
         ("dataset", None),
@@ -270,68 +313,90 @@ def main() -> None:
         if name not in st.session_state:
             st.session_state[name] = default
 
-    with st.sidebar:
-        st.header("Upload")
-        csv_file = st.file_uploader("CSV dataset", type=["csv"])
-        schema_file = st.file_uploader("Schema JSON (optional)", type=["json"])
-        st.caption(
-            'Schema shape: `{"columns": [{"name": "revenue", '
-            '"type": "number", "nullable": false}]}`'
+
+def _render_dataset_summary(dataset: Dataset) -> None:
+    st.divider()
+    st.subheader("Dataset")
+    st.write(f"**{dataset.name}**")
+    st.caption(
+        f"{dataset.profile.rows:,} rows × {dataset.profile.columns} columns · "
+        f"{dataset.profile.encoding}, delimiter {dataset.profile.delimiter!r}"
+    )
+    st.dataframe(_schema_rows(dataset), hide_index=True)
+    st.caption("This schema is the only dataset detail sent to the AI.")
+    st.download_button(
+        "Download schema JSON",
+        data=json.dumps(dataset.schema(), indent=2) + "\n",
+        file_name=f"{Path(dataset.name).stem}_schema.json",
+        mime="application/json",
+        key="download-inferred-schema",
+    )
+    if dataset.profile.warnings:
+        with st.expander("Dataset notes"):
+            for warning in dataset.profile.warnings:
+                st.write(f"- {warning}")
+
+
+def _render_upload_controls() -> Dataset | None:
+    st.header("Upload")
+    csv_file = st.file_uploader("CSV dataset", type=["csv"])
+    schema_file = st.file_uploader("Schema JSON (optional)", type=["json"])
+    st.caption(
+        'Schema shape: `{"columns": [{"name": "revenue", '
+        '"type": "number", "nullable": false}]}`'
+    )
+
+    dataset = _sync_dataset(csv_file, schema_file)
+
+    if st.session_state.dataset_error:
+        st.error(st.session_state.dataset_error)
+
+    if dataset is not None:
+        _render_dataset_summary(dataset)
+
+    return dataset
+
+
+def _render_runtime_status() -> AISettings:
+    auth = detect_auth()
+    if auth.ok:
+        st.success(f"Vercel auth ready · {auth.mode}")
+    else:
+        st.error("Vercel credentials missing. Run `npx vercel@latest env pull`.")
+
+    ai = detect_ai()
+    if ai.ok:
+        st.success(f"AI Gateway ready · `{ai.model}`")
+    else:
+        st.error("AI Gateway key missing. Add `AI_GATEWAY_API_KEY` to `.env`.")
+
+    if sandbox_snapshot_id():
+        st.success("Analysis snapshot configured")
+    else:
+        st.warning(
+            f"No `{SNAPSHOT_ENV}` set. pandas and matplotlib may be missing. "
+            "Run `uv run sandbox-poc-snapshot`."
         )
 
-        dataset = _sync_dataset(csv_file, schema_file)
+    return ai
 
-        if st.session_state.dataset_error:
-            st.error(st.session_state.dataset_error)
 
-        if dataset is not None:
-            st.divider()
-            st.subheader("Dataset")
-            st.write(f"**{dataset.name}**")
-            st.caption(
-                f"{dataset.profile.rows:,} rows × {dataset.profile.columns} columns · "
-                f"{dataset.profile.encoding}, delimiter {dataset.profile.delimiter!r}"
-            )
-            st.dataframe(_schema_rows(dataset), hide_index=True)
-            st.caption("This schema is the only dataset detail sent to the AI.")
-            st.download_button(
-                "Download schema JSON",
-                data=json.dumps(dataset.schema(), indent=2) + "\n",
-                file_name=f"{Path(dataset.name).stem}_schema.json",
-                mime="application/json",
-                key="download-inferred-schema",
-            )
-            if dataset.profile.warnings:
-                with st.expander("Dataset notes"):
-                    for warning in dataset.profile.warnings:
-                        st.write(f"- {warning}")
+def _render_sidebar() -> _SidebarState:
+    with st.sidebar:
+        dataset = _render_upload_controls()
 
         st.divider()
         st.subheader("Runtime")
-        auth = detect_auth()
-        if auth.ok:
-            st.success(f"Vercel auth ready · {auth.mode}")
-        else:
-            st.error("Vercel credentials missing. Run `npx vercel@latest env pull`.")
-
-        ai = detect_ai()
-        if ai.ok:
-            st.success(f"AI Gateway ready · `{ai.model}`")
-        else:
-            st.error("AI Gateway key missing. Add `AI_GATEWAY_API_KEY` to `.env`.")
-
-        if sandbox_snapshot_id():
-            st.success("Analysis snapshot configured")
-        else:
-            st.warning(
-                f"No `{SNAPSHOT_ENV}` set. pandas and matplotlib may be missing. "
-                "Run `uv run sandbox-poc-snapshot`."
-            )
+        ai = _render_runtime_status()
 
         st.divider()
         if st.button("Clear chat"):
             st.session_state.turns = []
 
+    return _SidebarState(dataset=dataset, ai=ai)
+
+
+def _render_header() -> None:
     st.title("Sandbox Analyst")
     st.caption(
         "Ask a question about your CSV. The model writes the code; a fresh "
@@ -340,126 +405,180 @@ def main() -> None:
     st.info(PRIVACY, icon="🔒")
     st.caption(ONE_WAY)
 
+
+def _render_history() -> None:
     for index, turn in enumerate(st.session_state.turns):
         _render_turn(index, turn)
 
-    prompt = st.chat_input("Ask for an analysis...")
-    if not prompt:
-        return
 
-    if dataset is None:
-        st.error("Upload a valid CSV and fix any schema errors first.")
-        return
-
-    if not ai.ok:
-        st.error(f"AI Gateway is not configured.\n\n{AI_SETUP_HINT}")
-        return
-
-    turn: dict[str, Any] = {
-        "question": prompt,
+def _new_turn(question: str) -> dict[str, Any]:
+    return {
+        "question": question,
         "code": "",
         "stages": [],
         "result": None,
         "engine_error": None,
         "artifact_dir": None,
     }
+
+
+def _generate_script(
+    prompt: str,
+    dataset: Dataset,
+    turn: dict[str, Any],
+    turn_index: int,
+) -> str | None:
+    code_area = st.empty()
+    parts: list[str] = []
+    last_update = {"at": 0.0}
+
+    def on_delta(delta: str) -> None:
+        parts.append(delta)
+        now = time.monotonic()
+        if now - last_update["at"] >= 0.08:
+            code_area.code("".join(parts), language="python")
+            last_update["at"] = now
+
+    try:
+        with st.spinner("Writing the analysis script..."):
+            code = generate_code(prompt, dataset.schema(), on_delta=on_delta)
+    except LLMError as exc:
+        code_area.empty()
+        st.error(f"The analysis failed. Reason: {exc}")
+        turn["engine_error"] = f"Code generation failed: {exc}"
+        return None
+
+    turn["code"] = code
+    code_area.code(code, language="python")
+    st.download_button(
+        "Download script",
+        data=code,
+        file_name=f"analysis_{turn_index}.py",
+        mime="text/x-python",
+        key=f"download-code-{turn_index}",
+    )
+    st.caption("Generated Python · running it once in the sandbox")
+    return code
+
+
+def _update_run_status(status: Any, result: ExecutionResult) -> None:
+    if result.ok:
+        status.update(
+            label=f"Finished in {result.duration_seconds:.1f}s",
+            state="complete",
+            expanded=False,
+        )
+    else:
+        status.update(label="The analysis failed", state="error", expanded=False)
+
+
+def _run_script(
+    code: str,
+    dataset: Dataset,
+    turn: dict[str, Any],
+    turn_index: int,
+) -> ExecutionResult | None:
+    stages: list[str] = []
+    status = st.status("Starting the sandbox...", expanded=True)
+
+    def on_stage(message: str) -> None:
+        stages.append(message)
+        status.write(message)
+        status.update(label=message)
+
+    try:
+        result = asyncio.run(
+            run_python(
+                code,
+                inputs=dataset.as_inputs(),
+                limits=ExecutionLimits(timeout_seconds=60),
+                on_stage=on_stage,
+            )
+        )
+    except (ExecutionError, ValueError) as exc:
+        turn["stages"] = stages
+        turn["engine_error"] = f"Sandbox failed to start: {exc}"
+        status.update(label="Sandbox failed to start", state="error", expanded=False)
+        st.error(f"The analysis failed. Reason: {exc}")
+        return None
+    except Exception as exc:  # noqa: BLE001 - the UI must report, not crash
+        turn["stages"] = stages
+        turn["engine_error"] = f"{type(exc).__name__}: {exc}"
+        status.update(label="Sandbox run failed", state="error", expanded=False)
+        st.error(f"The analysis failed. Reason: {type(exc).__name__}: {exc}")
+        return None
+
+    turn["stages"] = stages
+    turn["result"] = result
+    if result.artifacts:
+        try:
+            turn["artifact_dir"] = _save_artifacts(result, turn_index)
+        except OSError as exc:
+            st.warning(f"Could not save artifacts locally: {exc}")
+
+    _update_run_status(status, result)
+    return result
+
+
+def _finish_turn(
+    result: ExecutionResult, turn: dict[str, Any], turn_index: int
+) -> None:
+    if result.ok:
+        st.success(f"Analysis complete in {result.duration_seconds:.1f}s.")
+    else:
+        st.error(f"The analysis failed. Reason: {_failure_reason(result)}")
+
+    _render_result(
+        result,
+        key_prefix=f"turn-{turn_index}",
+        saved_dir=turn.get("artifact_dir"),
+    )
+
+
+def _run_turn(prompt: str, dataset: Dataset) -> None:
+    turn = _new_turn(prompt)
     turn_index = len(st.session_state.turns)
 
     with st.chat_message("user"):
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        code_area = st.empty()
-        parts: list[str] = []
-        last_update = {"at": 0.0}
-
-        def on_delta(delta: str) -> None:
-            parts.append(delta)
-            now = time.monotonic()
-            if now - last_update["at"] >= 0.08:
-                code_area.code("".join(parts), language="python")
-                last_update["at"] = now
-
-        try:
-            with st.spinner("Writing the analysis script..."):
-                code = generate_code(prompt, dataset.schema(), on_delta=on_delta)
-        except LLMError as exc:
-            code_area.empty()
-            st.error(f"The analysis failed. Reason: {exc}")
-            turn["engine_error"] = f"Code generation failed: {exc}"
+        code = _generate_script(prompt, dataset, turn, turn_index)
+        if code is None:
             st.session_state.turns.append(turn)
             return
 
-        turn["code"] = code
-        code_area.code(code, language="python")
-        st.download_button(
-            "Download script",
-            data=code,
-            file_name=f"analysis_{turn_index}.py",
-            mime="text/x-python",
-            key=f"download-code-{turn_index}",
-        )
-        st.caption("Generated Python · running it once in the sandbox")
-
-        stages: list[str] = []
-        status = st.status("Starting the sandbox...", expanded=True)
-
-        def on_stage(message: str) -> None:
-            stages.append(message)
-            status.write(message)
-            status.update(label=message)
-
-        try:
-            result = asyncio.run(
-                run_python(
-                    code,
-                    inputs=dataset.as_inputs(),
-                    limits=ExecutionLimits(timeout_seconds=60),
-                    on_stage=on_stage,
-                )
-            )
-        except (ExecutionError, ValueError) as exc:
-            turn["stages"] = stages
-            turn["engine_error"] = f"Sandbox failed to start: {exc}"
-            status.update(
-                label="Sandbox failed to start", state="error", expanded=False
-            )
-            st.error(f"The analysis failed. Reason: {exc}")
-            st.session_state.turns.append(turn)
-            return
-        except Exception as exc:  # noqa: BLE001 - the UI must report, not crash
-            turn["stages"] = stages
-            turn["engine_error"] = f"{type(exc).__name__}: {exc}"
-            status.update(label="Sandbox run failed", state="error", expanded=False)
-            st.error(f"The analysis failed. Reason: {type(exc).__name__}: {exc}")
+        result = _run_script(code, dataset, turn, turn_index)
+        if result is None:
             st.session_state.turns.append(turn)
             return
 
-        turn["stages"] = stages
-        turn["result"] = result
-        if result.artifacts:
-            try:
-                turn["artifact_dir"] = _save_artifacts(result, turn_index)
-            except OSError as exc:
-                st.warning(f"Could not save artifacts locally: {exc}")
+        _finish_turn(result, turn, turn_index)
 
-        if result.ok:
-            status.update(
-                label=f"Finished in {result.duration_seconds:.1f}s",
-                state="complete",
-                expanded=False,
-            )
-            st.success(f"Analysis complete in {result.duration_seconds:.1f}s.")
-        else:
-            status.update(label="The analysis failed", state="error", expanded=False)
-            st.error(f"The analysis failed. Reason: {_failure_reason(result)}")
+    st.session_state.turns.append(turn)
 
-        _render_result(
-            result,
-            key_prefix=f"turn-{turn_index}",
-            saved_dir=turn.get("artifact_dir"),
-        )
-        st.session_state.turns.append(turn)
+
+def main() -> None:
+    _configure_page()
+    _init_session_state()
+
+    sidebar = _render_sidebar()
+    _render_header()
+    _render_history()
+
+    prompt = st.chat_input("Ask for an analysis...")
+    if not prompt:
+        return
+
+    if sidebar.dataset is None:
+        st.error("Upload a valid CSV and fix any schema errors first.")
+        return
+
+    if not sidebar.ai.ok:
+        st.error(f"AI Gateway is not configured.\n\n{AI_SETUP_HINT}")
+        return
+
+    _run_turn(prompt, sidebar.dataset)
 
 
 if __name__ == "__main__":
