@@ -273,8 +273,15 @@ def _run_cmd(args: list[str], cwd: str) -> tuple[int, str]:
 
 
 def _run_deterministic_checks(code: str) -> tuple[str, str]:
-    """Run ruff check --fix, ruff format, and pyright on a temporary copy."""
+    """Apply safe ruff fixes and return only runtime-relevant issues.
+
+    pyright is deliberately not run: it inspects the host environment, where
+    pandas/matplotlib are absent, so it reports import and pandas-typing false
+    positives for scripts that work fine in the sandbox. Only ruff's E/F rules
+    (syntax, undefined names, unused imports) can indicate a real failure.
+    """
     issues: list[str] = []
+    rule_set = "E4,E7,E9,F"
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         target = os.path.join(tmp_dir, "script.py")
@@ -283,24 +290,17 @@ def _run_deterministic_checks(code: str) -> tuple[str, str]:
 
         ruff_bin = shutil.which("ruff")
         if ruff_bin:
-            rc_check, out_check = _run_cmd(
-                [ruff_bin, "check", "--fix", target], tmp_dir
+            _run_cmd(
+                [ruff_bin, "check", "--fix", "--select", rule_set, target], tmp_dir
             )
-            rc_fmt, out_fmt = _run_cmd([ruff_bin, "format", target], tmp_dir)
+            _run_cmd([ruff_bin, "format", target], tmp_dir)
+            rc_check, out_check = _run_cmd(
+                [ruff_bin, "check", "--select", rule_set, target], tmp_dir
+            )
             if rc_check != 0 and out_check:
-                issues.append(f"[ruff check]\n{out_check}")
-            if rc_fmt != 0 and out_fmt:
-                issues.append(f"[ruff format]\n{out_fmt}")
+                issues.append(f"[ruff]\n{out_check}")
         else:
-            logger.warning("ruff not found on PATH; skipping ruff check/format.")
-
-        pyright_bin = shutil.which("pyright")
-        if pyright_bin:
-            rc_types, out_types = _run_cmd([pyright_bin, target], tmp_dir)
-            if rc_types != 0 and out_types:
-                issues.append(f"[pyright]\n{out_types}")
-        else:
-            logger.warning("pyright not found on PATH; skipping pyright check.")
+            logger.warning("ruff not found on PATH; skipping checks.")
 
         with open(target, encoding="utf-8") as fh:
             updated_code = fh.read()
@@ -325,7 +325,8 @@ def _call_model_once(
     """Execute a single streaming completion and extract valid Python code."""
     input_chars = sum(len(message["content"]) for message in messages)
     logger.info(
-        "AI request | %s | model=%s | messages=%d | input_chars=%d | max_tokens=%d",
+        "AI request | %s | model=%s | messages=%d | input_chars=%d | "
+        "max_tokens=%d | reasoning=off",
         stage,
         model,
         len(messages),
@@ -349,8 +350,8 @@ def _call_model_once(
             stream_options={"include_usage": True},
             temperature=0.2,
             max_tokens=max_tokens,
+            reasoning_effort="none",
             extra_body={
-                "enable_thinking": False,
                 "chat_template_kwargs": {"enable_thinking": False},
             },
         )

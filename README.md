@@ -314,6 +314,18 @@ SANDBOX_POC_LOG_LEVEL=OFF       # silence the project logger
 `AI_MAX_OUTPUT_TOKENS` (default `32000`) caps generated output per stage. It is
 a ceiling, not a charge; raise it if a stage reports truncation.
 
+Reasoning is turned off at the Gateway with `reasoning_effort="none"` (plus the
+NVIDIA `chat_template_kwargs` flag as a fallback). The `reasoning=` field in
+`AI token usage` should be `0`; if it is not, the provider ignored the setting.
+LangSmith records reasoning **tokens** in a run's usage but never the hidden
+reasoning **text**, because the model does not return it as message content.
+
+After generation, the script is run through `ruff check --fix` and `ruff format`
+using only the `E4,E7,E9,F` rules (syntax, undefined names, unused imports).
+pyright is not run: it inspects the host environment, where pandas and matplotlib
+are absent, so it reports false positives for scripts that run fine in the
+sandbox. A repair pass only happens when those ruff rules still fail.
+
 ### 7.1.2 Optional LangSmith tracing
 
 Tracing is off by default and needs no code changes to disable. Add these to

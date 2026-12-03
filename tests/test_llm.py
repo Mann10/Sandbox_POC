@@ -7,7 +7,12 @@ from types import SimpleNamespace
 import pytest
 
 from sandbox_poc import llm
-from sandbox_poc.llm import LLMError, extract_code, generate_code
+from sandbox_poc.llm import (
+    LLMError,
+    _run_deterministic_checks,
+    extract_code,
+    generate_code,
+)
 
 SCHEMA = {
     "name": "sales.csv",
@@ -30,7 +35,7 @@ def no_real_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def no_external_checks(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Do not shell out to ruff/pyright from unit tests."""
+    """Do not shell out to ruff from unit tests."""
     monkeypatch.setattr(llm, "_run_deterministic_checks", lambda code: (code, ""))
 
 
@@ -253,8 +258,8 @@ def test_generate_code_runs_prep_then_analysis(
     assert len(client.captured) == 2
     assert client.captured[0]["stream"] is True
     assert client.captured[0]["stream_options"] == {"include_usage": True}
+    assert client.captured[0]["reasoning_effort"] == "none"
     assert client.captured[0]["extra_body"] == {
-        "enable_thinking": False,
         "chat_template_kwargs": {"enable_thinking": False},
     }
     assert "Part 1" in client.captured[0]["messages"][1]["content"]
@@ -407,6 +412,43 @@ def test_generate_code_wraps_gateway_errors(
 
     with pytest.raises(LLMError, match="gateway exploded"):
         generate_code("say hi", SCHEMA)
+
+
+def test_deterministic_checks_use_ruff_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(args: list[str], cwd: str) -> tuple[int, str]:
+        calls.append(list(args))
+        return 0, ""
+
+    monkeypatch.setattr(llm.shutil, "which", lambda name: f"{name}-bin")
+    monkeypatch.setattr(llm, "_run_cmd", fake_run)
+
+    code, diagnostics = _run_deterministic_checks("print(1)\n")
+
+    assert diagnostics == ""
+    assert code == "print(1)\n"
+    joined = [" ".join(call) for call in calls]
+    assert all("pyright" not in text for text in joined)
+    assert any("--select" in text and "E4,E7,E9,F" in text for text in joined)
+
+
+def test_deterministic_checks_surface_real_ruff_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    results = iter([(0, ""), (0, ""), (1, "F821 undefined name 'x'")])
+
+    def fake_run(args: list[str], cwd: str) -> tuple[int, str]:
+        return next(results)
+
+    monkeypatch.setattr(llm.shutil, "which", lambda name: f"{name}-bin")
+    monkeypatch.setattr(llm, "_run_cmd", fake_run)
+
+    _, diagnostics = _run_deterministic_checks("print(x)\n")
+
+    assert "F821" in diagnostics
 
 
 def test_client_disables_retries(monkeypatch: pytest.MonkeyPatch) -> None:
