@@ -26,11 +26,13 @@ from sandbox_poc.execution import (
     ExecutionLimits,
     ExecutionResult,
     run_python,
+    write_artifacts,
 )
 from sandbox_poc.ingestion import Dataset, DatasetError, ingest_csv
 from sandbox_poc.llm import LLMError, generate_code
 from sandbox_poc.settings import (
     AI_SETUP_HINT,
+    PROJECT_ROOT,
     SNAPSHOT_ENV,
     configure_logging,
     detect_ai,
@@ -38,6 +40,8 @@ from sandbox_poc.settings import (
     load_env,
     sandbox_snapshot_id,
 )
+
+ARTIFACTS_ROOT = PROJECT_ROOT / "artifacts"
 
 PRIVACY = (
     "**Your data stays in the sandbox.** The AI receives only the schema and "
@@ -172,7 +176,19 @@ def _render_artifact(name: str, data: bytes, *, key_prefix: str) -> None:
     )
 
 
-def _render_result(result: ExecutionResult, *, key_prefix: str) -> None:
+def _save_artifacts(result: ExecutionResult, turn_index: int) -> str | None:
+    """Persist a run's artifacts under artifacts/turn_<n>_<timestamp>/."""
+    if not result.artifacts:
+        return None
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    run_dir = ARTIFACTS_ROOT / f"turn_{turn_index:02d}_{stamp}"
+    write_artifacts(result.artifacts, run_dir)
+    return str(run_dir)
+
+
+def _render_result(
+    result: ExecutionResult, *, key_prefix: str, saved_dir: str | None = None
+) -> None:
     if not result.ok:
         st.caption(
             f"Exit code {result.exit_code} · {result.duration_seconds:.1f}s"
@@ -189,6 +205,8 @@ def _render_result(result: ExecutionResult, *, key_prefix: str) -> None:
 
     if result.artifacts:
         st.markdown("**Artifacts**")
+        if saved_dir:
+            st.caption(f"Saved to `{saved_dir}`")
         for name, data in sorted(result.artifacts.items()):
             _render_artifact(name, data, key_prefix=key_prefix)
     else:
@@ -231,7 +249,11 @@ def _render_turn(index: int, turn: dict[str, Any]) -> None:
         else:
             st.error(f"The analysis failed. Reason: {_failure_reason(result)}")
 
-        _render_result(result, key_prefix=f"turn-{index}")
+        _render_result(
+            result,
+            key_prefix=f"turn-{index}",
+            saved_dir=turn.get("artifact_dir"),
+        )
 
 
 def main() -> None:
@@ -339,6 +361,7 @@ def main() -> None:
         "stages": [],
         "result": None,
         "engine_error": None,
+        "artifact_dir": None,
     }
     turn_index = len(st.session_state.turns)
 
@@ -398,7 +421,9 @@ def main() -> None:
         except (ExecutionError, ValueError) as exc:
             turn["stages"] = stages
             turn["engine_error"] = f"Sandbox failed to start: {exc}"
-            status.update(label="Sandbox failed to start", state="error", expanded=False)
+            status.update(
+                label="Sandbox failed to start", state="error", expanded=False
+            )
             st.error(f"The analysis failed. Reason: {exc}")
             st.session_state.turns.append(turn)
             return
@@ -412,6 +437,11 @@ def main() -> None:
 
         turn["stages"] = stages
         turn["result"] = result
+        if result.artifacts:
+            try:
+                turn["artifact_dir"] = _save_artifacts(result, turn_index)
+            except OSError as exc:
+                st.warning(f"Could not save artifacts locally: {exc}")
 
         if result.ok:
             status.update(
@@ -424,7 +454,11 @@ def main() -> None:
             status.update(label="The analysis failed", state="error", expanded=False)
             st.error(f"The analysis failed. Reason: {_failure_reason(result)}")
 
-        _render_result(result, key_prefix=f"turn-{turn_index}")
+        _render_result(
+            result,
+            key_prefix=f"turn-{turn_index}",
+            saved_dir=turn.get("artifact_dir"),
+        )
         st.session_state.turns.append(turn)
 
 

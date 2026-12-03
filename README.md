@@ -474,6 +474,9 @@ The flow is one-way:
    destroy.
 6. Results appear as stdout, stderr, and artifacts. Images render inline, JSON
    and text preview, and every artifact has a download button.
+7. Every run with artifacts also writes them to `artifacts/turn_<n>_<timestamp>/`
+   at the project root (gitignored), so the files are available on disk even
+   after the chat turn is gone.
 
 Privacy: the model receives `dataset.schema()` plus the question. It never
 receives rows, sample values, top values, or aggregates. The CSV goes straight

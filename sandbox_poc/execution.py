@@ -100,7 +100,9 @@ def _stage(on_stage: Callable[[str], None] | None, message: str) -> None:
         on_stage(message)
 
 
-def _check_inputs(script: str, inputs: Mapping[str, bytes], limits: ExecutionLimits) -> None:
+def _check_inputs(
+    script: str, inputs: Mapping[str, bytes], limits: ExecutionLimits
+) -> None:
     total = len(script.encode("utf-8"))
     for name, data in inputs.items():
         path = PurePosixPath(name)
@@ -166,6 +168,27 @@ async def _collect_artifacts(
     return artifacts, notes
 
 
+def write_artifacts(
+    artifacts: Mapping[str, bytes], directory: str | Path
+) -> list[Path]:
+    """Write artifact bytes under ``directory`` and return the written paths.
+
+    Relative names are preserved. Any name that would escape ``directory`` is
+    rejected so a buggy script cannot overwrite files outside the target.
+    """
+    root = Path(directory)
+    written: list[Path] = []
+    for name, data in artifacts.items():
+        relative = Path(name)
+        if relative.is_absolute() or any(part == ".." for part in relative.parts):
+            raise ValueError(f"artifact name escapes the output directory: {name!r}")
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        written.append(target)
+    return written
+
+
 async def run_python(
     script: str,
     *,
@@ -218,7 +241,9 @@ async def run_python(
             stdout = _decode(completed.stdout)
             stderr = _decode(completed.stderr)
             exit_code = returncode
-            timed_out = returncode in (-9, 137) and duration >= limits.timeout_seconds * 0.9
+            timed_out = (
+                returncode in (-9, 137) and duration >= limits.timeout_seconds * 0.9
+            )
             if timed_out:
                 exit_code = TIMEOUT_EXIT_CODE
                 notes.append(f"execution timed out after {limits.timeout_seconds:g}s")
@@ -227,14 +252,18 @@ async def run_python(
             notes.append("artifacts skipped because the execution timed out")
         else:
             _stage(on_stage, "Collecting artifacts")
-            artifacts, skipped = await _collect_artifacts(box, limits.max_artifact_bytes)
+            artifacts, skipped = await _collect_artifacts(
+                box, limits.max_artifact_bytes
+            )
             notes.extend(skipped)
     finally:
         _stage(on_stage, "Destroying the sandbox")
         try:
             await box.destroy(delete_orphan_snapshots=True)
         except Exception as exc:  # noqa: BLE001 - cleanup must not hide the result
-            notes.append(f"cleanup failed, delete {box.name} manually: {type(exc).__name__}: {exc}")
+            notes.append(
+                f"cleanup failed, delete {box.name} manually: {type(exc).__name__}: {exc}"
+            )
 
     return ExecutionResult(
         sandbox_name=box.name,
@@ -260,11 +289,15 @@ async def _create_sandbox(
             source=source,
             execution_time_limit=timedelta(seconds=limits.timeout_seconds + 30),
             resources=SandboxResources(vcpus=limits.vcpus, memory=limits.memory_mb),
-            network_policy=NetworkPolicy.allow_all() if limits.allow_network else NetworkPolicy.deny_all(),
+            network_policy=NetworkPolicy.allow_all()
+            if limits.allow_network
+            else NetworkPolicy.deny_all(),
             tags={"purpose": "python-execution"},
         )
     except SandboxError as exc:
-        raise ExecutionError(f"could not create sandbox: {exc}\n\n{SETUP_HINT}") from exc
+        raise ExecutionError(
+            f"could not create sandbox: {exc}\n\n{SETUP_HINT}"
+        ) from exc
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -282,10 +315,18 @@ def main(argv: list[str] | None = None) -> int:
         metavar="FILE",
         help="file to upload next to the script (repeatable)",
     )
-    parser.add_argument("--out", type=Path, default=Path("artifacts"), help="artifact directory")
-    parser.add_argument("--timeout", type=float, default=60.0, help="seconds before the run is killed")
-    parser.add_argument("--vcpus", type=int, default=2, help="virtual CPUs (2048 MB RAM each)")
-    parser.add_argument("--allow-network", action="store_true", help="allow outbound network access")
+    parser.add_argument(
+        "--out", type=Path, default=Path("artifacts"), help="artifact directory"
+    )
+    parser.add_argument(
+        "--timeout", type=float, default=60.0, help="seconds before the run is killed"
+    )
+    parser.add_argument(
+        "--vcpus", type=int, default=2, help="virtual CPUs (2048 MB RAM each)"
+    )
+    parser.add_argument(
+        "--allow-network", action="store_true", help="allow outbound network access"
+    )
     parser.add_argument("--name", help="sandbox name (default: exec-<random>)")
     parser.add_argument(
         "--snapshot",
@@ -341,10 +382,7 @@ def main(argv: list[str] | None = None) -> int:
             print(file=sys.stderr)
 
     if result.artifacts:
-        for name, data in result.artifacts.items():
-            target = args.out / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+        write_artifacts(result.artifacts, args.out)
 
     print(f"sandbox : {result.sandbox_name}")
     print(f"exit    : {result.exit_code}{' (timed out)' if result.timed_out else ''}")
