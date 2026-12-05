@@ -35,12 +35,9 @@ from sandbox_poc.settings import (
     AI_SETUP_HINT,
     PROJECT_ROOT,
     SNAPSHOT_ENV,
-    AISettings,
+    Runtime,
+    bootstrap,
     configure_logging,
-    detect_ai,
-    detect_auth,
-    load_env,
-    sandbox_snapshot_id,
 )
 
 ARTIFACTS_ROOT = PROJECT_ROOT / "artifacts"
@@ -66,7 +63,7 @@ PREVIEW_CHARS = 20_000
 @dataclass(frozen=True)
 class _SidebarState:
     dataset: Dataset | None
-    ai: AISettings
+    runtime: Runtime
 
 
 def _schema_rows(dataset: Dataset) -> list[dict[str, object]]:
@@ -297,10 +294,11 @@ def _render_turn(index: int, turn: dict[str, Any]) -> None:
         )
 
 
-def _configure_page() -> None:
+def _configure_page() -> Runtime:
     st.set_page_config(page_title="Sandbox Analyst", page_icon="🧪", layout="wide")
-    load_env()
+    runtime = bootstrap()
     configure_logging()
+    return runtime
 
 
 def _init_session_state() -> None:
@@ -357,20 +355,20 @@ def _render_upload_controls() -> Dataset | None:
     return dataset
 
 
-def _render_runtime_status() -> AISettings:
-    auth = detect_auth()
+def _render_runtime_status(runtime: Runtime) -> None:
+    auth = runtime.sandbox_auth
     if auth.ok:
         st.success(f"Vercel auth ready · {auth.mode}")
     else:
         st.error("Vercel credentials missing. Run `npx vercel@latest env pull`.")
 
-    ai = detect_ai()
+    ai = runtime.ai
     if ai.ok:
         st.success(f"AI Gateway ready · `{ai.model}`")
     else:
         st.error("AI Gateway key missing. Add `AI_GATEWAY_API_KEY` to `.env`.")
 
-    if sandbox_snapshot_id():
+    if runtime.snapshot_id:
         st.success("Analysis snapshot configured")
     else:
         st.warning(
@@ -378,22 +376,20 @@ def _render_runtime_status() -> AISettings:
             "Run `uv run sandbox-poc-snapshot`."
         )
 
-    return ai
 
-
-def _render_sidebar() -> _SidebarState:
+def _render_sidebar(runtime: Runtime) -> _SidebarState:
     with st.sidebar:
         dataset = _render_upload_controls()
 
         st.divider()
         st.subheader("Runtime")
-        ai = _render_runtime_status()
+        _render_runtime_status(runtime)
 
         st.divider()
         if st.button("Clear chat"):
             st.session_state.turns = []
 
-    return _SidebarState(dataset=dataset, ai=ai)
+    return _SidebarState(dataset=dataset, runtime=runtime)
 
 
 def _render_header() -> None:
@@ -427,6 +423,7 @@ def _generate_script(
     dataset: Dataset,
     turn: dict[str, Any],
     turn_index: int,
+    runtime: Runtime,
 ) -> str | None:
     code_area = st.empty()
     parts: list[str] = []
@@ -441,7 +438,9 @@ def _generate_script(
 
     try:
         with st.spinner("Writing the analysis script..."):
-            code = generate_code(prompt, dataset.schema(), on_delta=on_delta)
+            code = generate_code(
+                prompt, dataset.schema(), on_delta=on_delta, runtime=runtime
+            )
     except LLMError as exc:
         code_area.empty()
         st.error(f"The analysis failed. Reason: {exc}")
@@ -477,6 +476,7 @@ def _run_script(
     dataset: Dataset,
     turn: dict[str, Any],
     turn_index: int,
+    runtime: Runtime,
 ) -> ExecutionResult | None:
     stages: list[str] = []
     status = st.status("Starting the sandbox...", expanded=True)
@@ -493,6 +493,7 @@ def _run_script(
                 inputs=dataset.as_inputs(),
                 limits=ExecutionLimits(timeout_seconds=60),
                 on_stage=on_stage,
+                runtime=runtime,
             )
         )
     except (ExecutionError, ValueError) as exc:
@@ -535,7 +536,7 @@ def _finish_turn(
     )
 
 
-def _run_turn(prompt: str, dataset: Dataset) -> None:
+def _run_turn(prompt: str, dataset: Dataset, runtime: Runtime) -> None:
     turn = _new_turn(prompt)
     turn_index = len(st.session_state.turns)
 
@@ -543,12 +544,12 @@ def _run_turn(prompt: str, dataset: Dataset) -> None:
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        code = _generate_script(prompt, dataset, turn, turn_index)
+        code = _generate_script(prompt, dataset, turn, turn_index, runtime)
         if code is None:
             st.session_state.turns.append(turn)
             return
 
-        result = _run_script(code, dataset, turn, turn_index)
+        result = _run_script(code, dataset, turn, turn_index, runtime)
         if result is None:
             st.session_state.turns.append(turn)
             return
@@ -559,10 +560,10 @@ def _run_turn(prompt: str, dataset: Dataset) -> None:
 
 
 def main() -> None:
-    _configure_page()
+    runtime = _configure_page()
     _init_session_state()
 
-    sidebar = _render_sidebar()
+    sidebar = _render_sidebar(runtime)
     _render_header()
     _render_history()
 
@@ -574,11 +575,11 @@ def main() -> None:
         st.error("Upload a valid CSV and fix any schema errors first.")
         return
 
-    if not sidebar.ai.ok:
+    if not sidebar.runtime.ai.ok:
         st.error(f"AI Gateway is not configured.\n\n{AI_SETUP_HINT}")
         return
 
-    _run_turn(prompt, sidebar.dataset)
+    _run_turn(prompt, sidebar.dataset, sidebar.runtime)
 
 
 if __name__ == "__main__":

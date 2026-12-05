@@ -31,7 +31,7 @@ from vercel.sandbox import (
     SnapshotSource,
 )
 
-from .settings import SETUP_HINT, load_env, sandbox_snapshot_id
+from .settings import SETUP_HINT, Runtime, bootstrap
 
 WORK_DIR = PurePosixPath("/vercel/work")
 OUTPUT_DIR = PurePosixPath("/vercel/output")
@@ -273,10 +273,11 @@ async def run_python(
     name: str | None = None,
     snapshot_id: str | None = None,
     on_stage: Callable[[str], None] | None = None,
+    runtime: Runtime | None = None,
 ) -> ExecutionResult:
     """Execute ``script`` in a throwaway sandbox and return its outcome.
 
-    When ``snapshot_id`` is omitted, ``SANDBOX_SNAPSHOT_ID`` is used if set.
+    When ``snapshot_id`` is omitted, the runtime snapshot is used if set.
     That snapshot is where pandas and matplotlib live. ``on_stage`` receives
     short progress messages for a UI.
     """
@@ -284,12 +285,12 @@ async def run_python(
     inputs = dict(inputs or {})
     _check_inputs(script, inputs, limits)
 
-    load_env()
+    runtime = runtime or bootstrap()
     _stage(on_stage, "Starting a fresh sandbox")
     box = await _create_sandbox(
         limits,
         name or f"exec-{secrets.token_hex(3)}",
-        snapshot_id or sandbox_snapshot_id(),
+        snapshot_id or runtime.snapshot_id,
     )
     _stage(on_stage, f"Sandbox {box.name} ready")
 

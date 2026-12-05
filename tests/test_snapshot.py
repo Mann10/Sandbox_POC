@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from vercel.sandbox import NetworkPolicy
 
+from sandbox_poc import settings
 from sandbox_poc import snapshot as snapshot_module
 from sandbox_poc.snapshot import SnapshotInfo, _format_expiry, build_snapshot
 
@@ -72,7 +73,7 @@ def run(coro):
 
 @pytest.fixture(autouse=True)
 def no_real_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(snapshot_module, "load_env", lambda: ())
+    monkeypatch.setattr(settings, "load_env", lambda: ())
 
 
 @pytest.fixture

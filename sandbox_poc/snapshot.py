@@ -20,7 +20,7 @@ from pathlib import Path
 from vercel import sandbox
 from vercel.sandbox import NetworkPolicy, Sandbox, SandboxError, SandboxResources
 
-from .settings import PROJECT_ROOT, SETUP_HINT, SNAPSHOT_ENV, load_env
+from .settings import PROJECT_ROOT, SETUP_HINT, SNAPSHOT_ENV, Runtime, bootstrap
 
 REQUIREMENTS = PROJECT_ROOT / "sandbox" / "requirements.txt"
 WORK_DIR = "/vercel/work"
@@ -230,13 +230,16 @@ async def build_snapshot(
     *,
     expiration_days: int = 30,
     name: str | None = None,
+    runtime: Runtime | None = None,
 ) -> SnapshotInfo:
     """Install the requirements once and save a reusable snapshot."""
     if expiration_days < 0:
         raise ValueError("expiration_days must be zero or positive")
 
     requirements_text = _read_requirements(requirements)
-    load_env()
+    if runtime is None:
+        # The SDK reads credentials from the environment; load the env files first.
+        bootstrap()
     box = await _create_build_sandbox(name or f"snapshot-build-{secrets.token_hex(3)}")
 
     try:

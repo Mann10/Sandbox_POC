@@ -17,7 +17,7 @@ from typing import Any
 from openai import OpenAI
 
 from .prompts import analysis_messages, prep_messages, repair_messages
-from .settings import AI_SETUP_HINT, detect_ai, load_env, tracing_enabled
+from .settings import AI_SETUP_HINT, Runtime, bootstrap
 
 try:  # LangSmith is optional at runtime; tracing stays off without a key.
     from langsmith import traceable
@@ -151,9 +151,9 @@ def extract_code(text: str) -> str:
     return ""
 
 
-def _trace_client(client: OpenAI) -> OpenAI:
+def _trace_client(client: OpenAI, *, tracing: bool) -> OpenAI:
     """Wrap the client with LangSmith when tracing is enabled and available."""
-    if wrap_openai is None or not tracing_enabled():
+    if wrap_openai is None or not tracing:
         return client
     try:
         # Logs each completion (prompt, streamed output, usage) under the
@@ -164,18 +164,18 @@ def _trace_client(client: OpenAI) -> OpenAI:
         return client
 
 
-def _client() -> OpenAI:
-    settings = detect_ai()
-    token = settings.api_key or os.environ.get("VERCEL_OIDC_TOKEN", "").strip()
+def _client(runtime: Runtime | None = None) -> OpenAI:
+    runtime = runtime or bootstrap()
+    token = runtime.ai_token
     if not token:
         raise LLMError(f"No AI Gateway credentials.\n\n{AI_SETUP_HINT}")
     client = OpenAI(
         api_key=token,
-        base_url=settings.base_url,
+        base_url=runtime.ai.base_url,
         timeout=120.0,
         max_retries=0,
     )
-    return _trace_client(client)
+    return _trace_client(client, tracing=runtime.tracing)
 
 
 def _run_cmd(args: list[str], cwd: str) -> tuple[int, str]:
@@ -512,14 +512,15 @@ def generate_code(
     schema: dict[str, Any],
     *,
     on_delta: Callable[[str], None] | None = None,
+    runtime: Runtime | None = None,
 ) -> str:
     """Generate a compact Python script in two stages, check it, and run at most one repair."""
     if not question.strip():
         raise LLMError("Ask a question first.")
 
-    load_env()
-    settings = detect_ai()
-    client = _client()
+    runtime = runtime or bootstrap()
+    client = _client(runtime)
+    settings = runtime.ai
     max_tokens = _max_output_tokens()
 
     prep_code = _generate_prep(

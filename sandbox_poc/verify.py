@@ -17,9 +17,8 @@ from .settings import (
     ENV_FILES,
     SETUP_HINT,
     AuthStatus,
-    detect_auth,
-    load_env,
-    resolve_credentials,
+    Runtime,
+    bootstrap,
 )
 
 MIN_PYTHON = (3, 11)
@@ -125,9 +124,9 @@ def _check_auth(reporter: _Reporter, status: AuthStatus) -> None:
     reporter.report(True, f"Auth mode: {status.mode}", target)
 
 
-def _check_credentials(reporter: _Reporter) -> None:
+def _check_credentials(reporter: _Reporter, runtime: Runtime) -> None:
     def credentials_info() -> str:
-        creds = resolve_credentials()
+        creds = runtime.credentials()
         return f"team {creds.team_id}, project {creds.project_id}, token <redacted>"
 
     reporter.check("Credential resolution", credentials_info)
@@ -167,11 +166,11 @@ def main(argv: list[str] | None = None) -> int:
     _check_sdk(reporter)
     _check_support_libraries(reporter)
 
-    loaded = load_env()
-    status = detect_auth()
-    _check_environment(reporter, loaded, status)
+    runtime = bootstrap()
+    status = runtime.sandbox_auth
+    _check_environment(reporter, runtime.loaded_env_files, status)
     _check_auth(reporter, status)
-    _check_credentials(reporter)
+    _check_credentials(reporter, runtime)
 
     if args.online:
         _check_online(reporter)

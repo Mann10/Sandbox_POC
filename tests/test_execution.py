@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from vercel.sandbox import DirectoryEntry, NetworkPolicy, SnapshotSource
 
-from sandbox_poc import execution
+from sandbox_poc import execution, settings
 from sandbox_poc.execution import (
     ExecutionError,
     ExecutionLimits,
@@ -79,7 +79,7 @@ def run(coro):
 
 @pytest.fixture(autouse=True)
 def no_real_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(execution, "load_env", lambda: ())
+    monkeypatch.setattr(settings, "load_env", lambda: ())
     monkeypatch.delenv("SANDBOX_SNAPSHOT_ID", raising=False)
 
 

@@ -28,3 +28,45 @@ package-lock.json
 
 # Local OpenCode skill (installed from pproenca/dot-skills; never commit)
 .opencode/skills/refactor/
+
+# ---------------------------------------------------------------------------
+# Matt Pocock skills: local-only (never commit)
+# Installed skills, generated docs, and workspace artifacts stay on this machine.
+# ---------------------------------------------------------------------------
+
+# Installed skills and their support files
+.agents/
+.claude/
+
+# Agent steering and setup docs
+AGENTS.md
+CLAUDE.md
+CODING_STANDARDS.md
+docs/agents/
+
+# Domain model artifacts
+GLOSSARY.md
+GLOSSARY-MAP.md
+CONTEXT.md
+CONTEXT-MAP.md
+docs/adr/
+
+# Local issue tracker, specs, and tickets
+.scratch/
+specs/
+
+# Research notes
+research/
+docs/research/
+
+# loop-me workspace
+workflows/
+NOTES.md
+
+# teach workspace
+MISSION.md
+RESOURCES.md
+lessons/
+learning-records/
+reference/
+.env*

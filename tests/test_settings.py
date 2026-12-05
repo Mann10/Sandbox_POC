@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
+from pathlib import Path
+
 import pytest
 
+from sandbox_poc import settings
 from sandbox_poc.settings import (
     ACCESS_TOKEN_VARS,
     AI_GATEWAY_BASE_URL,
@@ -11,6 +15,8 @@ from sandbox_poc.settings import (
     SNAPSHOT_ENV,
     TRACING_ENV_VARS,
     Credentials,
+    Runtime,
+    bootstrap,
     detect_ai,
     detect_auth,
     sandbox_snapshot_id,
@@ -30,6 +36,14 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         *TRACING_ENV_VARS,
     ):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def no_env_files(monkeypatch: pytest.MonkeyPatch) -> tuple[Path, ...]:
+    """Keep bootstrap() away from the developer's real .env files."""
+    loaded = (Path("fake/.env.local"),)
+    monkeypatch.setattr(settings, "load_env", lambda: loaded)
+    return loaded
 
 
 def test_missing_when_nothing_is_set() -> None:
@@ -124,3 +138,102 @@ def test_tracing_ignores_falsey_values(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LANGSMITH_TRACING", "0")
     monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
     assert not tracing_enabled()
+
+
+def test_bootstrap_collects_one_resolved_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+    no_env_files: tuple[Path, ...],
+) -> None:
+    monkeypatch.setenv("VERCEL_OIDC_TOKEN", "header.payload.signature")
+    monkeypatch.setenv("AI_GATEWAY_API_KEY", "gw-secret")
+    monkeypatch.setenv(SNAPSHOT_ENV, "snap_123")
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+
+    runtime = bootstrap()
+
+    assert isinstance(runtime, Runtime)
+    assert runtime.sandbox_auth.mode == "oidc"
+    assert runtime.ai.model == DEFAULT_AI_MODEL
+    assert runtime.ai.auth == "api-key"
+    assert runtime.snapshot_id == "snap_123"
+    assert runtime.tracing
+    assert runtime.loaded_env_files == no_env_files
+
+
+def test_bootstrap_prefers_the_ai_gateway_key(
+    monkeypatch: pytest.MonkeyPatch, no_env_files: tuple[Path, ...]
+) -> None:
+    monkeypatch.setenv("VERCEL_OIDC_TOKEN", "header.payload.signature")
+    monkeypatch.setenv("AI_GATEWAY_API_KEY", "gw-secret")
+
+    assert bootstrap().ai_token == "gw-secret"
+
+
+def test_bootstrap_falls_back_to_oidc(
+    monkeypatch: pytest.MonkeyPatch, no_env_files: tuple[Path, ...]
+) -> None:
+    monkeypatch.setenv("VERCEL_OIDC_TOKEN", "header.payload.signature")
+
+    runtime = bootstrap()
+    assert runtime.ai.auth == "oidc"
+    assert runtime.ai_token == "header.payload.signature"
+
+
+def test_bootstrap_without_ai_credentials_has_no_token(
+    no_env_files: tuple[Path, ...],
+) -> None:
+    runtime = bootstrap()
+    assert runtime.ai.auth == "missing"
+    assert runtime.ai_token is None
+
+
+def test_credentials_are_lazy_and_memoized(
+    monkeypatch: pytest.MonkeyPatch, no_env_files: tuple[Path, ...]
+) -> None:
+    calls: list[int] = []
+    resolved = Credentials(token="tok", team_id="team_1", project_id="prj_1")
+
+    def fake_resolve() -> Credentials:
+        calls.append(1)
+        return resolved
+
+    monkeypatch.setattr(settings, "resolve_credentials", fake_resolve)
+    runtime = bootstrap()
+
+    assert calls == []
+    assert runtime.credentials() is resolved
+    assert runtime.credentials() is resolved
+    assert calls == [1]
+
+
+def test_runtime_repr_hides_the_ai_token(
+    monkeypatch: pytest.MonkeyPatch, no_env_files: tuple[Path, ...]
+) -> None:
+    monkeypatch.setenv("AI_GATEWAY_API_KEY", "gw-secret")
+
+    assert "gw-secret" not in repr(bootstrap())
+
+
+def test_runtime_is_frozen(no_env_files: tuple[Path, ...]) -> None:
+    runtime = bootstrap()
+
+    with pytest.raises(FrozenInstanceError):
+        runtime.snapshot_id = "changed"  # type: ignore[misc]
+
+
+def test_bootstrap_loads_env_on_every_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+
+    def fake_load() -> tuple[Path, ...]:
+        calls.append(1)
+        return (Path(f"fake/{len(calls)}.env"),)
+
+    monkeypatch.setattr(settings, "load_env", fake_load)
+
+    first = bootstrap()
+    second = bootstrap()
+
+    assert calls == [1, 1]
+    assert first.loaded_env_files != second.loaded_env_files

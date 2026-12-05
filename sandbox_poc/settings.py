@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -156,35 +156,36 @@ class AISettings:
     model: str
     base_url: str
     auth: AIAuthMode
-    api_key: str | None = None
 
     @property
     def ok(self) -> bool:
         return self.auth != "missing"
 
     def __repr__(self) -> str:
-        # Keep the key out of logs and tracebacks.
         return (
             f"AISettings(model={self.model!r}, base_url={self.base_url!r}, "
             f"auth={self.auth!r})"
         )
 
 
+def _ai_token_from_env() -> str | None:
+    """The AI Gateway token: an explicit key first, then a Vercel OIDC token."""
+    return _env("AI_GATEWAY_API_KEY") or _env("VERCEL_OIDC_TOKEN")
+
+
 def detect_ai() -> AISettings:
     """Read AI Gateway settings from the environment (no network)."""
-    api_key = _env("AI_GATEWAY_API_KEY")
-    if api_key:
-        auth: AIAuthMode = "api-key"
-    elif _env("VERCEL_OIDC_TOKEN"):
-        auth = "oidc"
+    if not _ai_token_from_env():
+        auth: AIAuthMode = "missing"
+    elif _env("AI_GATEWAY_API_KEY"):
+        auth = "api-key"
     else:
-        auth = "missing"
+        auth = "oidc"
 
     return AISettings(
         model=_env("AI_MODEL") or DEFAULT_AI_MODEL,
         base_url=(_env("AI_GATEWAY_BASE_URL") or AI_GATEWAY_BASE_URL).rstrip("/"),
         auth=auth,
-        api_key=api_key,
     )
 
 
@@ -217,4 +218,55 @@ def resolve_credentials() -> Credentials:
         token=resolved.token,
         team_id=resolved.team_id,
         project_id=resolved.project_id,
+    )
+
+
+@dataclass(frozen=True)
+class Runtime:
+    """One resolved snapshot of the environment the app runs with.
+
+    :func:`bootstrap` creates it once per entry point and passes it down, so
+    every stage sees the same auth, AI configuration, snapshot, and tracing
+    state instead of re-reading the environment.
+    """
+
+    sandbox_auth: AuthStatus
+    ai: AISettings
+    snapshot_id: str | None
+    tracing: bool
+    loaded_env_files: tuple[Path, ...]
+    _ai_token: str | None = field(default=None, repr=False, compare=False)
+    _credentials: Credentials | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    @property
+    def ai_token(self) -> str | None:
+        """The token the AI Gateway client should send, if any."""
+        return self._ai_token
+
+    def credentials(self) -> Credentials:
+        """Resolve Vercel credentials once and reuse them for this runtime."""
+        cached = self._credentials
+        if cached is None:
+            cached = resolve_credentials()
+            object.__setattr__(self, "_credentials", cached)
+        return cached
+
+
+def bootstrap() -> Runtime:
+    """Load the environment and resolve the values one run depends on.
+
+    Called once per entry point. The env files are read on every call, so
+    changes are visible on the next run; values already present in the
+    process environment are not overridden.
+    """
+    loaded = load_env()
+    return Runtime(
+        sandbox_auth=detect_auth(),
+        ai=detect_ai(),
+        snapshot_id=sandbox_snapshot_id(),
+        tracing=tracing_enabled(),
+        loaded_env_files=loaded,
+        _ai_token=_ai_token_from_env(),
     )

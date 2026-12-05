@@ -16,7 +16,7 @@ from datetime import timedelta
 from vercel import sandbox
 from vercel.sandbox import Sandbox, SandboxError
 
-from .settings import SETUP_HINT, load_env, resolve_credentials
+from .settings import SETUP_HINT, bootstrap
 
 NOTE_FILE = "hello-from-poc.txt"
 
@@ -98,8 +98,8 @@ async def _cleanup(box: Sandbox, *, keep: bool) -> bool:
 
 
 async def run(name: str, *, keep: bool) -> int:
-    load_env()
-    creds = resolve_credentials()
+    runtime = bootstrap()
+    creds = runtime.credentials()
     print(f"Project {creds.project_id} | team {creds.team_id} | token <redacted>")
 
     started = time.perf_counter()

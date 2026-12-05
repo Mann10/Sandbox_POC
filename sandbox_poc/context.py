@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .settings import PROJECT_ROOT, AISettings, detect_ai, load_env
+from .settings import PROJECT_ROOT, AISettings, bootstrap
 
 SKILLS_DIR = PROJECT_ROOT / "skills"
 
@@ -109,12 +109,12 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     args = _build_parser().parse_args(argv)
 
-    load_env()
+    runtime = bootstrap()
     skills = () if args.no_skills else load_skills()
 
     if args.list:
         _print_skills(skills)
-        _print_ai_status(detect_ai())
+        _print_ai_status(runtime.ai)
         return 0
 
     sys.stdout.write(build_system_prompt(skills))
