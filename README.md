@@ -4,6 +4,12 @@ Minimal, working base for the [Vercel Sandbox](https://vercel.com/docs/sandbox) 
 built up one stage at a time: foundation, execution engine, dataset ingestion,
 prompt context, code generation, and a Streamlit UI.
 
+# Local Run Images
+<img width="1897" height="1015" alt="Sandbox_analyst" src="https://github.com/user-attachments/assets/9c3b5fbc-88df-4503-a195-af03840be0e6" />
+<img width="1592" height="981" alt="Sandbox_Artifacts" src="https://github.com/user-attachments/assets/575fb113-390a-4b68-8677-0005b02908ac" />
+
+
+
 ## What is set up
 
 | Item | Status |
